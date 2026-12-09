@@ -58,6 +58,13 @@ pub fn filename_from_url(url: &str) -> String {
 
 pub fn single_format(url: &str, meta: http::HeadMeta) -> Format {
     let ext = guess_ext(url);
+    // A manifest assembles into a media container, never into the playlist
+    // file itself, so name it after the container yt-dlp would produce.
+    let container = if ext == "m3u8" || ext == "mpd" {
+        "mp4".to_string()
+    } else {
+        ext.clone()
+    };
     let audio = is_audio_ext(&ext)
         || meta
             .content_type
@@ -67,7 +74,7 @@ pub fn single_format(url: &str, meta: http::HeadMeta) -> Format {
     Format {
         format_id: "0".into(),
         url: url.to_string(),
-        ext: ext.clone(),
+        ext: container,
         protocol: protocol_for(&ext).into(),
         vcodec: if audio { Some("none".into()) } else { None },
         acodec: None,
