@@ -11,9 +11,11 @@ use std::collections::HashSet;
 use once_cell::sync::Lazy;
 use regex::Regex;
 use serde::Deserialize;
+use serde_json::Value;
 
 use crate::extractor::{Ctx, Extractor};
 use crate::model::{Format, Info};
+use crate::playlist::PlaylistEntry;
 use crate::Error;
 
 /// visionOS is what upstream yt-dlp uses for JS-free playback: it needs no nsig
@@ -209,15 +211,351 @@ pub fn video_id(input: &str) -> Option<String> {
     };
 
     let candidate = candidate.split(['&', '?']).next().unwrap_or("").to_string();
-    if candidate.len() == 11
-        && candidate
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-    {
+    if looks_like_video_id(&candidate) {
         Some(candidate)
     } else {
         None
     }
+}
+
+fn looks_like_video_id(id: &str) -> bool {
+    id.len() == 11
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Playlist id from `youtube.com/playlist?list=...` or a watch URL carrying
+/// `list=...` (`youtu.be/ID?list=...` included). Returns `None` for any other
+/// URL so the single-video path is never affected.
+pub(crate) fn playlist_id(input: &str) -> Option<String> {
+    let parsed = url::Url::parse(input.trim()).ok()?;
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let host = host.strip_prefix("www.").unwrap_or(&host);
+    let is_youtube = matches!(
+        host,
+        "youtube.com" | "m.youtube.com" | "music.youtube.com" | "youtube-nocookie.com"
+    );
+    if !is_youtube && host != "youtu.be" {
+        return None;
+    }
+
+    let list = parsed
+        .query_pairs()
+        .find(|(key, _)| key == "list")
+        .map(|(_, value)| value.to_string())?;
+    if list.is_empty()
+        || !list
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return None;
+    }
+
+    if host == "youtu.be" {
+        return Some(list);
+    }
+
+    let path = parsed.path();
+    let path_is_watch_or_playlist = path == "/playlist"
+        || path.starts_with("/playlist/")
+        || path == "/watch"
+        || path.starts_with("/watch/");
+    path_is_watch_or_playlist.then_some(list)
+}
+
+/// One `browse` response, reduced to what playlist extraction needs. The
+/// parser tolerates the renderer churn YouTube does every few months: classic
+/// `playlistVideoRenderer`, the `richItemRenderer` grid, and the newer
+/// `lockupViewModel` are all accepted, and unknown shapes simply yield no
+/// entries instead of failing.
+#[derive(Debug, Default)]
+pub(crate) struct BrowsePage {
+    pub(crate) title: Option<String>,
+    pub(crate) entries: Vec<PlaylistEntry>,
+    pub(crate) continuation: Option<String>,
+}
+
+/// POST a `browse` request with the ANDROID client, matching the request style
+/// used by the `player` endpoint.
+pub(crate) fn request_browse(
+    ctx: &Ctx,
+    browse_id: Option<&str>,
+    continuation: Option<&str>,
+) -> Result<BrowsePage, Error> {
+    let (ua, name, version) = Client::Android.identifiers();
+    let mut body = serde_json::json!({
+        "context": { "client": Client::Android.context(None) },
+    });
+    if let Some(token) = continuation {
+        body["continuation"] = Value::String(token.to_string());
+    } else if let Some(id) = browse_id {
+        body["browseId"] = Value::String(id.to_string());
+    } else {
+        return Err(Error::Extractor(
+            "YouTube browse needs a playlist id or a continuation token".into(),
+        ));
+    }
+
+    let url = format!(
+        "https://www.youtube.com/youtubei/v1/browse?key={}&prettyPrint=false",
+        Client::Android.key()
+    );
+    let response = ctx
+        .agent
+        .post(&url)
+        .set("Content-Type", "application/json")
+        .set("User-Agent", ua)
+        .set("X-Youtube-Client-Name", name)
+        .set("X-Youtube-Client-Version", version)
+        .set("Accept-Language", "en-US,en;q=0.9")
+        .send_string(&body.to_string())?;
+    let text = response.into_string()?;
+    parse_browse_page(&text)
+}
+
+/// Parse a saved `browse` response. Split out for fixture tests.
+pub(crate) fn parse_browse_page(json: &str) -> Result<BrowsePage, Error> {
+    let value: Value = serde_json::from_str(json)
+        .map_err(|e| Error::Extractor(format!("YouTube browse JSON: {e}")))?;
+    Ok(parse_browse_value(&value))
+}
+
+fn parse_browse_value(value: &Value) -> BrowsePage {
+    let mut page = BrowsePage {
+        title: playlist_title(value),
+        ..Default::default()
+    };
+    let mut continuation = None;
+    collect_entries(value, &mut page.entries, &mut continuation);
+    page.continuation = continuation;
+    page
+}
+
+/// Depth-first walk in document order. Recognised renderers are consumed at
+/// their own node so the same entry cannot be counted twice, while everything
+/// else keeps being searched — YouTube nests content under several wrappers
+/// (`twoColumnBrowseResultsRenderer`, `sectionListRenderer`, ...) and the depth
+/// changes without notice.
+fn collect_entries(
+    value: &Value,
+    entries: &mut Vec<PlaylistEntry>,
+    continuation: &mut Option<String>,
+) {
+    match value {
+        Value::Object(map) => {
+            for (key, child) in map {
+                match key.as_str() {
+                    "playlistVideoRenderer" => {
+                        if let Some(entry) = playlist_video_entry(child) {
+                            entries.push(entry);
+                        }
+                        continue;
+                    }
+                    "richItemRenderer" => {
+                        if let Some(entry) = rich_item_entry(child) {
+                            entries.push(entry);
+                            continue;
+                        }
+                    }
+                    "lockupViewModel" => {
+                        if let Some(entry) = lockup_entry(child) {
+                            entries.push(entry);
+                            continue;
+                        }
+                    }
+                    "continuationItemRenderer" => {
+                        if continuation.is_none() {
+                            *continuation = child
+                                .pointer("/continuationEndpoint/continuationCommand/token")
+                                .and_then(Value::as_str)
+                                .map(str::to_string);
+                        }
+                        continue;
+                    }
+                    // Classic pages (and some continuation responses) put the
+                    // token in `continuations[].nextContinuationData` instead
+                    // of a `continuationItemRenderer`.
+                    "nextContinuationData" | "reloadContinuationData" => {
+                        if continuation.is_none() {
+                            *continuation = child
+                                .get("continuation")
+                                .and_then(Value::as_str)
+                                .map(str::to_string);
+                        }
+                        continue;
+                    }
+                    _ => {}
+                }
+                collect_entries(child, entries, continuation);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_entries(item, entries, continuation);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn entry(id: &str, title: Option<String>, duration: Option<f64>) -> PlaylistEntry {
+    let title = title
+        .map(|title| title.trim().to_string())
+        .filter(|title| !title.is_empty())
+        .unwrap_or_else(|| format!("YouTube video {id}"));
+    PlaylistEntry {
+        id: id.to_string(),
+        title,
+        url: format!("https://www.youtube.com/watch?v={id}"),
+        duration,
+    }
+}
+
+fn playlist_video_entry(value: &Value) -> Option<PlaylistEntry> {
+    let id = value
+        .get("videoId")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            value
+                .pointer("/navigationEndpoint/watchEndpoint/videoId")
+                .and_then(Value::as_str)
+        })
+        .filter(|id| looks_like_video_id(id))?;
+    let title = value.get("title").and_then(text_value);
+    let duration = value
+        .get("lengthText")
+        .and_then(text_value)
+        .and_then(|label| parse_duration_label(&label));
+    Some(entry(id, title, duration))
+}
+
+fn rich_item_entry(value: &Value) -> Option<PlaylistEntry> {
+    let video = value.pointer("/content/videoRenderer")?;
+    let id = video
+        .get("videoId")
+        .and_then(Value::as_str)
+        .filter(|id| looks_like_video_id(id))?;
+    let title = video.get("title").and_then(text_value);
+    let duration = video
+        .get("lengthText")
+        .and_then(text_value)
+        .and_then(|label| parse_duration_label(&label));
+    Some(entry(id, title, duration))
+}
+
+fn lockup_entry(value: &Value) -> Option<PlaylistEntry> {
+    let id = value
+        .get("contentId")
+        .and_then(Value::as_str)
+        .filter(|id| looks_like_video_id(id))?;
+    if let Some(kind) = value.get("contentType").and_then(Value::as_str) {
+        if kind != "LOCKUP_CONTENT_TYPE_VIDEO" {
+            return None;
+        }
+    }
+    let title = value
+        .pointer("/metadata/lockupMetadataViewModel/title")
+        .and_then(text_value);
+    let duration = value.pointer("/metadata").and_then(find_duration_in);
+    Some(entry(id, title, duration))
+}
+
+/// Pick the first duration-looking text anywhere in a lockup's metadata. The
+/// newer layout does not label the duration field.
+fn find_duration_in(value: &Value) -> Option<f64> {
+    match value {
+        Value::String(text) => parse_duration_label(text),
+        Value::Array(items) => items.iter().find_map(find_duration_in),
+        Value::Object(map) => map.values().find_map(find_duration_in),
+        _ => None,
+    }
+}
+
+/// Unwrap the several shapes a title/text node can take.
+fn text_value(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Object(map) => {
+            if let Some(text) = map.get("simpleText").and_then(Value::as_str) {
+                return Some(text.to_string());
+            }
+            if let Some(text) = map.get("content").and_then(Value::as_str) {
+                return Some(text.to_string());
+            }
+            if let Some(runs) = map.get("runs").and_then(Value::as_array) {
+                let joined: String = runs
+                    .iter()
+                    .filter_map(|run| run.get("text").and_then(Value::as_str))
+                    .collect();
+                if !joined.is_empty() {
+                    return Some(joined);
+                }
+            }
+            if let Some(text) = map.get("text").and_then(text_value) {
+                return Some(text);
+            }
+            map.get("dynamicTextViewModel").and_then(text_value)
+        }
+        _ => None,
+    }
+}
+
+fn playlist_title(value: &Value) -> Option<String> {
+    if let Some(title) = value
+        .pointer("/metadata/playlistMetadataRenderer/title")
+        .and_then(Value::as_str)
+    {
+        if !title.trim().is_empty() {
+            return Some(title.to_string());
+        }
+    }
+    for pointer in [
+        "/header/playlistHeaderRenderer/title",
+        "/header/pageHeaderRenderer/pageTitle",
+        "/header/pageHeaderRenderer/title",
+        "/header/pageHeaderViewModel/title",
+    ] {
+        if let Some(title) = value.pointer(pointer).and_then(text_value) {
+            if !title.trim().is_empty() {
+                return Some(title);
+            }
+        }
+    }
+    // ANDROID buries the header several wrappers deep; the key is stable even
+    // when the path is not.
+    find_depth(value, "pageHeaderViewModel")
+        .and_then(|header| header.get("title").and_then(text_value))
+}
+
+fn find_depth<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
+    match value {
+        Value::Object(map) => map
+            .get(key)
+            .or_else(|| map.values().find_map(|child| find_depth(child, key))),
+        Value::Array(items) => items.iter().find_map(|child| find_depth(child, key)),
+        _ => None,
+    }
+}
+
+fn parse_duration_label(label: &str) -> Option<f64> {
+    let label = label.trim();
+    if label.is_empty() {
+        return None;
+    }
+    let parts: Vec<&str> = label.split(':').collect();
+    if parts.len() > 3
+        || parts
+            .iter()
+            .any(|part| part.is_empty() || !part.chars().all(|c| c.is_ascii_digit()))
+    {
+        return None;
+    }
+    let mut total = 0.0;
+    for part in parts {
+        total = total * 60.0 + part.parse::<f64>().ok()?;
+    }
+    Some(total)
 }
 
 #[derive(Debug, Deserialize)]

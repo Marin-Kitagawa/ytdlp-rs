@@ -10,6 +10,7 @@ pub mod download;
 pub mod extractor;
 pub mod http;
 pub mod model;
+pub mod playlist;
 pub mod selector;
 
 pub use extractor::{extract, Ctx, Extractor};
