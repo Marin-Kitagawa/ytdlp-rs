@@ -78,6 +78,22 @@ struct Cli {
     /// List registered extractors and exit
     #[arg(long = "print-extractors")]
     print_extractors: bool,
+
+    /// Proxy URL (http:// or socks5://)
+    #[arg(long)]
+    proxy: Option<String>,
+
+    /// Override the User-Agent header
+    #[arg(long = "user-agent")]
+    user_agent: Option<String>,
+
+    /// Referer header
+    #[arg(long)]
+    referer: Option<String>,
+
+    /// Netscape-format cookies.txt
+    #[arg(long)]
+    cookies: Option<PathBuf>,
 }
 
 fn main() -> ExitCode {
@@ -99,10 +115,17 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
+    let net = ytdlp_core::auth::NetOptions {
+        user_agent: cli.user_agent.clone(),
+        referer: cli.referer.clone(),
+        proxy: cli.proxy.clone(),
+        cookie_file: cli.cookies.clone(),
+        cookies: Vec::new(),
+    };
     let ctx = if cli.verbose {
-        Ctx::verbose()
+        Ctx::verbose_with_net(net)
     } else {
-        Ctx::new()
+        Ctx::with_net(net)
     };
     let url = cli.url.as_deref().ok_or("a URL is required (see --help)")?;
     let info = extract_with(&ctx, url)?;
