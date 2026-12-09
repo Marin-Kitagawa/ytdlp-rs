@@ -26,14 +26,15 @@ The mobile app therefore gets identical extraction, selection and download behav
 
 | Piece | State |
 | --- | --- |
-| `ytdlp-core` — model, `-f` selector, extractor registry, downloader, ffmpeg merge | done, 30 unit tests |
+| `ytdlp-core` — model, `-f` selector, extractor registry, downloader, ffmpeg merge | done, 32 unit tests |
+| Download pipeline — resume, `.part`, retries, rate limit, ranged HTTP | verified end-to-end |
 | YouTube — InnerTube via visionOS + `visitorData`, ANDROID fallback, ranged media download | verified end-to-end |
-| `ytdlp` CLI — `-F`, `-J`, `-f`, `-o`, `--simulate`, `--print-extractors` | verified on live URLs, 2 CLI tests |
+| `ytdlp` CLI — `-F`, `-J`, `-f`, `-o`, resume flags, `--simulate`, `--print-extractors` | verified on live URLs, 3 CLI tests |
 | `ytdlp-desktop` — GPUI Kit app | built, run, GUI download verified through the accessibility tree |
 | `ytdlp-ffi` — JNI surface | builds for arm64-v8a and x86_64 |
 | Android app — Kotlin + Compose | APK builds and packages both ABIs |
 
-Release binaries (Windows, x86_64): `ytdlp.exe` 4.9 MB, `ytdlp-desktop.exe` 28.2 MB.
+Release binaries (Windows, x86_64): `ytdlp.exe` 4.9 MB, `ytdlp-desktop.exe` 28.1 MB.
 
 ## Quick start
 
@@ -46,6 +47,11 @@ ytdlp --simulate -f "bv*[height<=720]+ba/b" "<URL>"
 
 # download, merging video and audio when needed
 ytdlp -o "D:/Media/" -f "bv*+ba/b" "<URL>"
+
+# interrupted? run the same command again: it resumes from the .part file
+# force a restart, or cap the transfer at 2 MB/s
+ytdlp --no-continue -f 394 "<URL>"
+ytdlp -r 2M -f 394 "<URL>"
 
 # JSON info dict, same shape as yt-dlp's -J
 ytdlp -J "<URL>"
@@ -107,9 +113,17 @@ This is the most fragile part of the port. If YouTube retires those clients, ext
 
 ### Downloading
 
-- Streaming writes with progress, `Range` fallback for servers that require it.
-- Merge via `ffmpeg -c copy` into `mp4`, `webm` or `mkv` depending on the codec pair.
+Downloads follow yt-dlp's resume model:
+
+- Bytes go to `<file>.part`; the target file appears only after a complete transfer.
+- Rerunning the same command resumes with `Range: bytes=<part-size>-`. A `206` appends, a `200` restarts from zero, and a `416` means the part was already complete.
+- `-c/--continue` is the default; `--no-continue` restarts, `--no-part` writes directly to the target.
+- `-R/--retries N` (default 10) retries transport errors, `5xx` and `429` with exponential backoff.
+- `-r/--limit-rate` accepts `500K`, `4.2M`, `1G`.
+- Merge via `ffmpeg -c copy` into `mp4`, `webm` or `mkv`; per-stream files survive a failed merge so a rerun reuses and resumes them.
 - Output templates: `%(title)s`, `%(id)s`, `%(uploader)s`, `%(duration)s`, `%(format_id)s`, `%(ext)s`, `%(webpage_url)s`, sanitised per platform.
+
+The full comparison against upstream — including what is still missing — is in [docs/PARITY.md](docs/PARITY.md).
 
 ### Desktop UI
 
@@ -179,8 +193,13 @@ The emulator on the build machine requires WHPX/AEHD (administrator + reboot), a
 
 ## Verification
 
-- `cargo test --workspace` — **32 tests** (30 core, 2 CLI), no warnings, `cargo fmt --check` clean.
+- `cargo test --workspace` — **35 tests** (32 core, 3 CLI), no warnings, `cargo fmt --check` clean.
 - CLI on live pages: extraction, format listing, selector fallback, and a 788,493-byte download.
+- Resume, against the same YouTube itag `394` (70.0 MiB):
+  - interrupted at ~24 MiB, rerun resumed at **34.1% / 23.9 MiB** and finished at 73,403,376 bytes;
+  - `--no-continue` restarted at **0.4%** with a part present;
+  - `--no-part` wrote the target directly with **0** `.part` files;
+  - a local HTTP server test asserts the real `Range: bytes=50000-` request and a byte-identical result.
 - YouTube, `watch?v=4TqZZrLD6jI`:
   - 23 formats extracted, title/uploader/duration correct (02:49:24).
   - single video-only format: 73,403,376 bytes.
@@ -195,6 +214,8 @@ The emulator on the build machine requires WHPX/AEHD (administrator + reboot), a
 - HLS/DASH manifests are not enumerated; only direct HTTPS formats are exposed. No segment downloading.
 - No playlists, channels, subtitles, thumbnails-on-disk, metadata embedding, cookies, authentication, live streams or `--exec` hooks.
 - Android has not been run on a device here.
+
+The full capability matrix, with every known gap, is in [docs/PARITY.md](docs/PARITY.md).
 
 ## Adding an extractor
 

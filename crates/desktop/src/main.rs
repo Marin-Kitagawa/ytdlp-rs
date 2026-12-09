@@ -216,6 +216,7 @@ impl App {
                     &info,
                     &dir,
                     &template,
+                    &download::DownloadOptions::default(),
                     &mut |label, done, total| {
                         if let Ok(mut state) = progress.lock() {
                             state.label = label.to_string();

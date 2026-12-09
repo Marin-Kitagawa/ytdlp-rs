@@ -38,6 +38,30 @@ struct Cli {
     #[arg(short = 'o', long = "output")]
     output: Option<PathBuf>,
 
+    /// Resume partially downloaded files (default)
+    #[arg(short = 'c', long = "continue", conflicts_with = "no_continue")]
+    continue_flag: bool,
+
+    /// Use `.part` files (default)
+    #[arg(long = "part", conflicts_with = "no_part")]
+    part_flag: bool,
+
+    /// Do not resume a partial `.part` download (resume is the default)
+    #[arg(long = "no-continue")]
+    no_continue: bool,
+
+    /// Write directly to the output file instead of `<file>.part`
+    #[arg(long = "no-part")]
+    no_part: bool,
+
+    /// Retries for transient HTTP failures
+    #[arg(short = 'R', long, default_value_t = 10)]
+    retries: u32,
+
+    /// Rate limit, e.g. 500K or 4M
+    #[arg(short = 'r', long = "limit-rate", value_parser = parse_rate)]
+    limit_rate: Option<u64>,
+
     /// Resolve and print what would happen, without downloading
     #[arg(long)]
     simulate: bool,
@@ -104,12 +128,19 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let (out_dir, template) = destination(cli.output);
+    let options = download::DownloadOptions {
+        resume: cli.continue_flag || !cli.no_continue,
+        part: cli.part_flag || !cli.no_part,
+        retries: cli.retries,
+        limit_rate: cli.limit_rate,
+    };
     let mut last_report = 0u64;
     let path = download::download_selection(
         &selection,
         &info,
         &out_dir,
         &template,
+        &options,
         &mut |label, done, total| {
             // Progress restarts at 0 for each file in a merge, so the delta
             // must not subtract the previous file's count.
@@ -125,6 +156,23 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     eprintln!();
     println!("saved: {}", path.display());
     Ok(())
+}
+
+/// Parse `500K`, `4.2M`, `1G`, or a raw byte count.
+fn parse_rate(value: &str) -> Result<u64, String> {
+    let text = value.trim();
+    let (number, multiplier) = match text.chars().last().map(|c| c.to_ascii_lowercase()) {
+        Some('k') => (&text[..text.len() - 1], 1_000f64),
+        Some('m') => (&text[..text.len() - 1], 1_000_000f64),
+        Some('g') => (&text[..text.len() - 1], 1_000_000_000f64),
+        _ => (text, 1f64),
+    };
+    number
+        .parse::<f64>()
+        .ok()
+        .filter(|rate| *rate > 0.0)
+        .map(|rate| (rate * multiplier) as u64)
+        .ok_or_else(|| format!("invalid rate `{value}` (try 500K or 4M)"))
 }
 
 /// Throttle progress output. `saturating_sub` matters: a merge restarts the
@@ -254,5 +302,15 @@ mod tests {
             1024 * 1024 + 1000,
             Some(1024 * 1024 + 1000)
         ));
+    }
+
+    #[test]
+    fn rate_suffixes() {
+        assert_eq!(parse_rate("500K"), Ok(500_000));
+        assert_eq!(parse_rate("4.2M"), Ok(4_200_000));
+        assert_eq!(parse_rate("1G"), Ok(1_000_000_000));
+        assert_eq!(parse_rate("2048"), Ok(2048));
+        assert!(parse_rate("nope").is_err());
+        assert!(parse_rate("0").is_err());
     }
 }

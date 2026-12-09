@@ -137,6 +137,7 @@ fn download_impl(url: &str, selector: &str, dest_dir: &str) -> DownloadDto {
         &info,
         &dir,
         download::DEFAULT_TEMPLATE,
+        &download::DownloadOptions::default(),
         &mut |_, _, _| {},
     ) {
         Ok(path) => DownloadDto {
