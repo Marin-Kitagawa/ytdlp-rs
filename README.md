@@ -187,7 +187,7 @@ cargo ndk -t arm64-v8a -t x86_64 -o android/app/src/main/jniLibs build --release
 cd android; ./gradlew assembleDebug
 ```
 
-Output: `android/app/build/outputs/apk/debug/app-debug.apk` — 36,746,690 bytes, `dev.ytdlprs`, minSdk 26, targetSdk 37, with `lib/arm64-v8a/libytdlp_rs.so` (6,006,776 B) and `lib/x86_64/libytdlp_rs.so` (6,093,328 B).
+Output: `android/app/build/outputs/apk/debug/app-debug.apk` — 36,771,802 bytes, `dev.ytdlprs`, minSdk 26, targetSdk 37, with `lib/arm64-v8a/libytdlp_rs.so` (6,016,448 B) and `lib/x86_64/libytdlp_rs.so` (6,102,056 B).
 
 The emulator on the build machine requires WHPX/AEHD (administrator + reboot), and no physical device was attached, so the APK has been built and inspected but not launched.
 
