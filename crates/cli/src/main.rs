@@ -69,6 +69,14 @@ struct Cli {
     #[arg(short = 'r', long = "limit-rate", value_parser = parse_rate)]
     limit_rate: Option<u64>,
 
+    /// Concurrent fragment downloads for HLS/DASH
+    #[arg(short = 'N', long = "concurrent-fragments", default_value_t = 1)]
+    concurrent_fragments: usize,
+
+    /// Retries per manifest fragment
+    #[arg(long = "fragment-retries", default_value_t = 10)]
+    fragment_retries: u32,
+
     /// Resolve and print what would happen, without downloading
     #[arg(long)]
     simulate: bool,
@@ -285,6 +293,8 @@ fn process_single(cli: &Cli, ctx: &Ctx, url: &str) -> Result<(), Box<dyn std::er
         part: cli.part_flag || !cli.no_part,
         retries: cli.retries,
         limit_rate: cli.limit_rate,
+        concurrent_fragments: cli.concurrent_fragments,
+        fragment_retries: cli.fragment_retries,
     };
     let mut last_report = 0u64;
     let path = download::download_selection(

@@ -4,13 +4,17 @@
 //! transient failures, and can be rate-limited. `--no-continue` and `--no-part`
 //! map directly onto [`DownloadOptions`].
 
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use crate::http;
+use crate::manifest::{self, ByteRange, HlsPlaylist, MediaKind, Segment};
 use crate::model::{Format, Info};
 use crate::selector::Selection;
 use crate::Error;
@@ -27,6 +31,11 @@ pub struct DownloadOptions {
     pub retries: u32,
     /// Bytes per second cap, `None` for unlimited.
     pub limit_rate: Option<u64>,
+    /// Parallel fragment downloads for HLS/DASH manifests (yt-dlp default 1).
+    pub concurrent_fragments: usize,
+    /// Retries per manifest fragment, on top of connection-level retries
+    /// (yt-dlp default 10).
+    pub fragment_retries: u32,
 }
 
 impl Default for DownloadOptions {
@@ -36,6 +45,8 @@ impl Default for DownloadOptions {
             part: true,
             retries: 10,
             limit_rate: None,
+            concurrent_fragments: 1,
+            fragment_retries: 10,
         }
     }
 }
@@ -165,6 +176,10 @@ pub fn download_to(
             "format {} has no direct URL",
             format.format_id
         )));
+    }
+
+    if is_manifest_format(format) {
+        return download_manifest(format, path, options, on_progress);
     }
 
     let write_path = if options.part {
@@ -400,6 +415,397 @@ fn download_ranged(
     }
 
     file.flush()?;
+    Ok(position)
+}
+
+// ---------------------------------------------------------------------------
+// Manifest (HLS / DASH) downloads
+// ---------------------------------------------------------------------------
+
+/// True when a format should go through the manifest assembler.
+///
+/// This mirrors yt-dlp's protocol names and also accepts a plain `https`
+/// format whose URL points at `.m3u8`/`.mpd`, so extractors that omit
+/// `protocol` still stream correctly.
+pub fn is_manifest_format(format: &Format) -> bool {
+    let protocol = format.protocol.to_ascii_lowercase();
+    if protocol == "m3u8_native" || protocol == "m3u8" || protocol == "http_dash_segments" {
+        return true;
+    }
+    url_path_ends_with(&format.url, ".m3u8") || url_path_ends_with(&format.url, ".mpd")
+}
+
+fn url_path(url: &str) -> &str {
+    let without_fragment = url.split('#').next().unwrap_or(url);
+    without_fragment
+        .split('?')
+        .next()
+        .unwrap_or(without_fragment)
+}
+
+fn url_path_ends_with(url: &str, suffix: &str) -> bool {
+    url_path(url).to_ascii_lowercase().ends_with(suffix)
+}
+
+/// One fragment to fetch and append, in playback order.
+#[derive(Debug, Clone)]
+struct Frag {
+    url: String,
+    range: Option<ByteRange>,
+    /// Known payload size (from a declared byte range), used for resume.
+    size: Option<u64>,
+}
+
+impl Frag {
+    fn from_segment(segment: Segment) -> Self {
+        let size = segment.byte_range.as_ref().and_then(|range| range.length);
+        Self {
+            url: segment.url,
+            range: segment.byte_range,
+            size,
+        }
+    }
+}
+
+fn fragments_total(frags: &[Frag]) -> Option<u64> {
+    let mut total = 0u64;
+    for frag in frags {
+        total = total.checked_add(frag.size?)?;
+    }
+    Some(total)
+}
+
+/// Where an existing `.part` file can be resumed from.
+///
+/// Only fragments with a declared size can be skipped, which covers DASH
+/// `SegmentList`/`SegmentBase` and HLS byte-range playlists. For sizing-less
+/// HLS media playlists the first fragment cannot be mapped to a byte offset,
+/// so assembly restarts from zero (the `.part` is truncated, never corrupted).
+fn resume_plan(frags: &[Frag], resume_from: u64) -> (u64, usize) {
+    if resume_from == 0 {
+        return (0, 0);
+    }
+    let mut base = 0u64;
+    for (index, frag) in frags.iter().enumerate() {
+        let Some(size) = frag.size else {
+            return (base, index);
+        };
+        if base + size <= resume_from {
+            base += size;
+        } else {
+            return (base, index);
+        }
+    }
+    (base, frags.len())
+}
+
+fn fetch_manifest_text(agent: &ureq::Agent, url: &str, retries: u32) -> Result<String, Error> {
+    let response = with_retries(retries, || agent.get(url).call())?;
+    let mut text = String::new();
+    response.into_reader().read_to_string(&mut text)?;
+    Ok(text)
+}
+
+fn choose_hls_variant<'a>(
+    variants: &'a [manifest::Variant],
+    format: &Format,
+) -> Option<&'a manifest::Variant> {
+    if let Some(height) = format.height {
+        if let Some(variant) =
+            manifest::select_variant(variants, |variant| variant.height == Some(height))
+        {
+            return Some(variant);
+        }
+    }
+    manifest::best_variant(variants)
+}
+
+fn choose_dash_representation<'a>(
+    manifest: &'a manifest::DashManifest,
+    format: &Format,
+) -> Option<&'a manifest::DashRepresentation> {
+    if let Some(found) =
+        manifest.find_representation(|representation| representation.id == format.format_id)
+    {
+        return Some(found);
+    }
+    let kind = if format.vcodec.as_deref() == Some("none") {
+        MediaKind::Audio
+    } else {
+        MediaKind::Video
+    };
+    if let Some(height) = format.height {
+        if let Some(found) =
+            manifest.best_matching(kind, |representation| representation.height == Some(height))
+        {
+            return Some(found);
+        }
+    }
+    manifest
+        .best(kind)
+        .or_else(|| manifest.best(MediaKind::Audio))
+        .or_else(|| manifest.best(MediaKind::Video))
+}
+
+/// Fetch the manifest and expand it into an ordered fragment list.
+fn resolve_manifest(
+    agent: &ureq::Agent,
+    format: &Format,
+    options: &DownloadOptions,
+) -> Result<Vec<Segment>, Error> {
+    let protocol = format.protocol.to_ascii_lowercase();
+    let text = fetch_manifest_text(agent, &format.url, options.retries)?;
+    let dash = protocol == "http_dash_segments"
+        || (protocol != "m3u8_native"
+            && protocol != "m3u8"
+            && (text.contains("<MPD") || url_path_ends_with(&format.url, ".mpd")));
+
+    if dash {
+        let mpd = manifest::parse_mpd(&text, &format.url)?;
+        let representation = choose_dash_representation(&mpd, format).ok_or_else(|| {
+            Error::NoMedia(format!("no usable DASH representation at {}", format.url))
+        })?;
+        if representation.segments.is_empty() {
+            return Err(Error::NoMedia(format!(
+                "DASH representation {} has no segments",
+                representation.id
+            )));
+        }
+        return Ok(manifest::fragments(
+            representation.init.clone(),
+            representation.segments.clone(),
+        ));
+    }
+
+    match manifest::parse_hls(&text, &format.url)? {
+        HlsPlaylist::Media(media) => Ok(media.segments),
+        HlsPlaylist::Master(variants) => {
+            let variant = choose_hls_variant(&variants, format).ok_or_else(|| {
+                Error::NoMedia(format!("no usable HLS variant at {}", format.url))
+            })?;
+            let media_text = fetch_manifest_text(agent, &variant.uri, options.retries)?;
+            match manifest::parse_hls(&media_text, &variant.uri)? {
+                HlsPlaylist::Media(media) => Ok(media.segments),
+                HlsPlaylist::Master(_) => Err(Error::Manifest(
+                    "HLS variant playlist is a nested master playlist".into(),
+                )),
+            }
+        }
+    }
+}
+
+fn fragment_range_end(range: &ByteRange) -> Option<u64> {
+    range
+        .length
+        .map(|length| range.offset + length.saturating_sub(1))
+}
+
+fn retryable_fragment_error(error: &Error) -> bool {
+    match error {
+        Error::Http(error) => is_retryable(error),
+        Error::Io(_) => true,
+        _ => false,
+    }
+}
+
+/// Fetch one fragment, retrying transient failures and slicing the body when a
+/// server ignores a declared `Range`.
+fn fetch_fragment(agent: &ureq::Agent, frag: &Frag, retries: u32) -> Result<Vec<u8>, Error> {
+    let mut used = 0u32;
+    loop {
+        let attempt = (|| -> Result<Vec<u8>, Error> {
+            let mut request = agent.get(&frag.url);
+            if let Some(range) = &frag.range {
+                let value = match fragment_range_end(range) {
+                    Some(end) => format!("bytes={}-{end}", range.offset),
+                    None => format!("bytes={}-", range.offset),
+                };
+                request = request.set("Range", &value);
+            }
+            let response = request.call()?;
+            let status = response.status();
+            let mut buffer = Vec::new();
+            response.into_reader().read_to_end(&mut buffer)?;
+            if let Some(range) = &frag.range {
+                if status != 206 {
+                    let start = range.offset as usize;
+                    if start >= buffer.len() {
+                        return Err(Error::Manifest(format!(
+                            "byte range {} is outside the response for {}",
+                            range.offset, frag.url
+                        )));
+                    }
+                    let end = range
+                        .length
+                        .map(|length| start + length as usize)
+                        .unwrap_or(buffer.len())
+                        .min(buffer.len());
+                    buffer = buffer[start..end].to_vec();
+                }
+            }
+            Ok(buffer)
+        })();
+
+        match attempt {
+            Ok(bytes) => return Ok(bytes),
+            Err(error) => {
+                if used >= retries || !retryable_fragment_error(&error) {
+                    return Err(error);
+                }
+                let wait_ms = 250u64.saturating_mul(1u64 << used.min(4)).min(5_000);
+                std::thread::sleep(Duration::from_millis(wait_ms));
+                used += 1;
+            }
+        }
+    }
+}
+
+/// Download `frags[start_index..]` with `options.concurrent_fragments` workers
+/// and append them to `file` strictly in playlist order.
+fn download_fragments(
+    agent: &ureq::Agent,
+    frags: &[Frag],
+    start_index: usize,
+    keep: u64,
+    file: &mut File,
+    options: &DownloadOptions,
+    total: Option<u64>,
+    on_progress: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<u64, Error> {
+    let workers = options
+        .concurrent_fragments
+        .max(1)
+        .min(frags.len() - start_index);
+    let shared = Arc::new(frags.to_vec());
+    let cursor = Arc::new(AtomicUsize::new(start_index));
+    let (sender, receiver) = mpsc::channel::<(usize, Result<Vec<u8>, Error>)>();
+    let mut handles = Vec::with_capacity(workers);
+
+    for _ in 0..workers {
+        let agent = agent.clone();
+        let shared = Arc::clone(&shared);
+        let cursor = Arc::clone(&cursor);
+        let sender = sender.clone();
+        let retries = options.fragment_retries;
+        handles.push(std::thread::spawn(move || loop {
+            let index = cursor.fetch_add(1, Ordering::SeqCst);
+            if index >= shared.len() {
+                break;
+            }
+            let result = fetch_fragment(&agent, &shared[index], retries);
+            if sender.send((index, result)).is_err() {
+                break;
+            }
+        }));
+    }
+    drop(sender);
+
+    let mut position = keep;
+    let mut next = start_index;
+    let mut pending: BTreeMap<usize, Vec<u8>> = BTreeMap::new();
+    let run_started = Instant::now();
+    let mut run_bytes = 0u64;
+
+    while next < frags.len() {
+        let (index, result) = receiver.recv().map_err(|_| {
+            Error::Manifest("fragment workers stopped before finishing the manifest".into())
+        })?;
+        pending.insert(index, result?);
+        while let Some(bytes) = pending.remove(&next) {
+            file.write_all(&bytes)?;
+            position += bytes.len() as u64;
+            run_bytes += bytes.len() as u64;
+            on_progress(position, total);
+            next += 1;
+            pace(run_started, run_bytes, options.limit_rate);
+        }
+    }
+
+    for handle in handles {
+        let _ = handle.join();
+    }
+    Ok(position)
+}
+
+/// Download and assemble an HLS/DASH stream into `path`.
+///
+/// Fragments are fetched concurrently (init segment first, then media in
+/// playlist order) and written sequentially into `<path>.part`, which is
+/// renamed once the whole stream is on disk. Resume only skips fragments whose
+/// size is declared by the manifest.
+pub fn download_manifest(
+    format: &Format,
+    path: &Path,
+    options: &DownloadOptions,
+    on_progress: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<u64, Error> {
+    let agent = http::agent();
+    let segments = resolve_manifest(&agent, format, options)?;
+    let frags: Vec<Frag> = segments.into_iter().map(Frag::from_segment).collect();
+    if frags.is_empty() {
+        return Err(Error::NoMedia(format.url.clone()));
+    }
+
+    let write_path = if options.part {
+        part_path(path)
+    } else {
+        path.to_path_buf()
+    };
+    create_parent(&write_path)?;
+
+    let resume_from = if options.resume && options.part {
+        fs::metadata(&write_path)
+            .map(|meta| meta.len())
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    let total = fragments_total(&frags);
+    let (keep, start_index) = match total {
+        Some(total) if resume_from > total => (0, 0),
+        _ => resume_plan(&frags, resume_from),
+    };
+
+    if start_index >= frags.len() {
+        // Every fragment is already in the part file.
+        if options.part {
+            if path.exists() {
+                fs::remove_file(path)?;
+            }
+            fs::rename(&write_path, path)?;
+        }
+        return Ok(keep);
+    }
+
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .open(&write_path)?;
+    file.set_len(keep)?;
+    file.seek(SeekFrom::Start(keep))?;
+    if keep > 0 {
+        on_progress(keep, total);
+    }
+
+    let position = download_fragments(
+        &agent,
+        &frags,
+        start_index,
+        keep,
+        &mut file,
+        options,
+        total,
+        on_progress,
+    )?;
+    file.flush()?;
+    drop(file);
+
+    if options.part {
+        if path.exists() {
+            fs::remove_file(path)?;
+        }
+        fs::rename(&write_path, path)?;
+    }
     Ok(position)
 }
 
@@ -658,6 +1064,214 @@ mod tests {
         );
 
         server.join().expect("server");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn manifest_routing_detects_protocols_and_extensions() {
+        let mut format = Format {
+            protocol: "m3u8_native".into(),
+            ..Default::default()
+        };
+        assert!(is_manifest_format(&format));
+
+        format.protocol = "http_dash_segments".into();
+        assert!(is_manifest_format(&format));
+
+        format.protocol = "https".into();
+        format.url = "https://cdn.test/a/b.m3u8?token=1".into();
+        assert!(is_manifest_format(&format));
+        format.url = "https://cdn.test/a/b.mpd#frag".into();
+        assert!(is_manifest_format(&format));
+        format.url = "https://cdn.test/a/b.mp4".into();
+        assert!(!is_manifest_format(&format));
+        format.url = "https://cdn.test/a/b.mdpx".into();
+        assert!(!is_manifest_format(&format));
+    }
+
+    #[test]
+    fn resume_plan_skips_only_known_fragments() {
+        let frags = vec![
+            Frag {
+                url: "a".into(),
+                range: None,
+                size: Some(10),
+            },
+            Frag {
+                url: "b".into(),
+                range: None,
+                size: Some(20),
+            },
+            Frag {
+                url: "c".into(),
+                range: None,
+                size: Some(30),
+            },
+        ];
+        assert_eq!(resume_plan(&frags, 0), (0, 0));
+        assert_eq!(resume_plan(&frags, 10), (10, 1));
+        assert_eq!(resume_plan(&frags, 15), (10, 1));
+        assert_eq!(resume_plan(&frags, 60), (60, 3));
+        assert_eq!(fragments_total(&frags), Some(60));
+
+        let unknown = vec![Frag {
+            url: "x".into(),
+            range: None,
+            size: None,
+        }];
+        assert_eq!(resume_plan(&unknown, 5), (0, 0));
+        assert_eq!(fragments_total(&unknown), None);
+    }
+
+    /// Serve a master playlist, a media playlist and three segments with
+    /// staggered delays, then prove that concurrent fragment downloads are
+    /// reassembled in playlist order.
+    #[test]
+    fn manifest_downloads_fragments_out_of_order_with_two_workers() {
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+        use std::sync::{Arc, Mutex};
+        use std::thread;
+
+        const MASTER: &str = "#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=640x360
+media.m3u8
+";
+        const MEDIA: &str = "#EXTM3U
+#EXT-X-TARGETDURATION:2
+#EXTINF:2.0,
+seg0.ts
+#EXTINF:2.0,
+seg1.ts
+#EXTINF:2.0,
+seg2.ts
+#EXT-X-ENDLIST
+";
+
+        let payloads: Vec<Vec<u8>> = vec![vec![b'A'; 1000], vec![b'B'; 1200], vec![b'C'; 900]];
+        let delays = [120u64, 0, 60];
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let address = listener.local_addr().expect("addr");
+        let stop = Arc::new(AtomicBool::new(false));
+        let connection_handles = Arc::new(Mutex::new(Vec::new()));
+        let server_payloads = payloads.clone();
+
+        let server = {
+            let stop = Arc::clone(&stop);
+            let connection_handles = Arc::clone(&connection_handles);
+            thread::spawn(move || {
+                while !stop.load(AtomicOrdering::SeqCst) {
+                    match listener.accept() {
+                        Ok((mut socket, _)) => {
+                            let payloads = server_payloads.clone();
+                            let handle = thread::spawn(move || {
+                                let mut request = Vec::new();
+                                let mut chunk = [0u8; 1024];
+                                loop {
+                                    let read = socket.read(&mut chunk).unwrap_or(0);
+                                    if read == 0 {
+                                        break;
+                                    }
+                                    request.extend_from_slice(&chunk[..read]);
+                                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                                        break;
+                                    }
+                                }
+                                let request = String::from_utf8_lossy(&request);
+                                let path = request
+                                    .lines()
+                                    .next()
+                                    .and_then(|line| line.split_whitespace().nth(1))
+                                    .unwrap_or("/");
+                                let (body, delay) = match path {
+                                    "/master.m3u8" => (MASTER.as_bytes().to_vec(), 0),
+                                    "/media.m3u8" => (MEDIA.as_bytes().to_vec(), 0),
+                                    "/seg0.ts" => (payloads[0].clone(), delays[0]),
+                                    "/seg1.ts" => (payloads[1].clone(), delays[1]),
+                                    "/seg2.ts" => (payloads[2].clone(), delays[2]),
+                                    _ => (Vec::new(), 0),
+                                };
+                                if delay > 0 {
+                                    thread::sleep(Duration::from_millis(delay));
+                                }
+                                let status = if body.is_empty() {
+                                    "404 Not Found"
+                                } else {
+                                    "200 OK"
+                                };
+                                let header = format!(
+                                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                    body.len()
+                                );
+                                let _ = socket.write_all(header.as_bytes());
+                                let _ = socket.write_all(&body);
+                            });
+                            connection_handles.lock().expect("lock").push(handle);
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(2));
+                        }
+                        Err(error) => panic!("accept failed: {error}"),
+                    }
+                }
+            })
+        };
+
+        let dir = std::env::temp_dir().join(format!(
+            "ytdlp-rs-manifest-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        fs::create_dir_all(&dir).expect("temp dir");
+        let final_path = dir.join("out.ts");
+
+        let format = Format {
+            format_id: "hls".into(),
+            url: format!("http://{address}/master.m3u8"),
+            protocol: "m3u8_native".into(),
+            ..Default::default()
+        };
+        let options = DownloadOptions {
+            concurrent_fragments: 2,
+            fragment_retries: 3,
+            ..DownloadOptions::default()
+        };
+        let mut progress = Vec::new();
+        let downloaded = download_to(&format, &final_path, &options, &mut |done, total| {
+            progress.push((done, total));
+        })
+        .expect("manifest download");
+
+        let expected: Vec<u8> = payloads.concat();
+        assert_eq!(downloaded, expected.len() as u64);
+        assert_eq!(
+            fs::read(&final_path).expect("read output"),
+            expected,
+            "fragments must be written in playlist order"
+        );
+        assert!(
+            !part_path(&final_path).exists(),
+            "part file must be renamed"
+        );
+        assert!(
+            progress.windows(2).all(|pair| pair[0].0 <= pair[1].0),
+            "progress must be monotonic: {progress:?}"
+        );
+        assert_eq!(
+            progress.last().map(|(done, _)| *done),
+            Some(expected.len() as u64)
+        );
+
+        stop.store(true, AtomicOrdering::SeqCst);
+        server.join().expect("server thread");
+        for handle in connection_handles.lock().expect("lock").drain(..) {
+            let _ = handle.join();
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 }

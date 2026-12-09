@@ -9,6 +9,7 @@ pub mod auth;
 pub mod download;
 pub mod extractor;
 pub mod http;
+pub mod manifest;
 pub mod model;
 pub mod playlist;
 pub mod postprocess;
@@ -36,6 +37,8 @@ pub enum Error {
     Extractor(String),
     #[error("merge failed: {0}")]
     Merge(String),
+    #[error("manifest error: {0}")]
+    Manifest(String),
 }
 
 /// Convenience: extract and resolve with the default selector in one call.
