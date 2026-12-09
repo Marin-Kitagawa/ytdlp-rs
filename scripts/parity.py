@@ -123,10 +123,12 @@ def compare(url: str, upstream: Path, ours: Path, check_selectors: bool) -> dict
 
     up_formats = up.get("formats") or []
     my_formats = mine.get("formats") or []
-    if not up_formats:
-        result["hard_failures"].append("upstream exposed no formats")
-    if not my_formats:
-        result["hard_failures"].append("ours exposed no formats")
+    if not my_formats and up_formats:
+        result["hard_failures"].append("ours exposed no formats where upstream did")
+    if not up_formats and not my_formats:
+        result["hard_failures"].append("both sides exposed no formats")
+    if not up_formats and my_formats:
+        result["ours_only"] = True
 
     result["title"] = my_title
     result["upstream_formats"] = len(up_formats)
@@ -182,6 +184,8 @@ def main() -> int:
             print(f"  direct missing   {len(missing)}" + (f" (e.g. {', '.join(missing[:8])})" if missing else ""))
         if result.get("extra_direct"):
             print(f"  direct extra     {', '.join(result['extra_direct'][:8])}")
+        if result.get("ours_only"):
+            print("  note             upstream exposed none; our generic fallback did")
         for selector, comparison in (result.get("selectors") or {}).items():
             marker = "ok" if comparison["match"] else "differs"
             print(
