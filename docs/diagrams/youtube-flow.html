@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>YouTube extraction handshake</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --paper: #0B1220; --panel: #0F1728; --ink: #E8EEF7;
+      --muted: #94A3B8; --rule: #2A3548; --accent: #22C55E;
+      --font-sans: 'Segoe UI', system-ui, sans-serif;
+      --font-serif: Georgia, 'Times New Roman', serif;
+      --font-mono: ui-monospace, SFMono-Regular, Consolas, monospace;
+    }
+    body {
+      font-family: var(--font-sans);
+      background: var(--paper);
+      color: var(--ink);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 2.5rem 2rem;
+    }
+    .frame { max-width: 1080px; width: 100%; }
+    .caption { color: var(--muted); font-size: 0.82rem; margin-top: 1rem; }
+    .diagram-container { width: 100%; overflow-x: auto; }
+    svg { width: 100%; min-width: 980px; display: block; border: 1px solid var(--rule); border-radius: 10px; }
+    @media print {
+      .diagram-container { overflow-x: visible; }
+      svg { min-width: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <div class="diagram-container">
+<svg viewBox="0 0 980 560" width="980" height="560" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="seq-title seq-desc" font-family="Segoe UI, system-ui, -apple-system, sans-serif">
+  <title id="seq-title">YouTube extraction handshake used by ytdlp-rs</title>
+  <desc id="seq-desc">The client reads visitorData from the watch page, posts it to the InnerTube player endpoint as the visionOS client, receives direct format URLs, then downloads media from googlevideo with ranged requests.</desc>
+  <defs>
+    <marker id="a" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#94A3B8"/></marker>
+    <marker id="aa" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#22C55E"/></marker>
+    <marker id="al" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#7DD3FC"/></marker>
+  </defs>
+
+  <rect width="980" height="560" fill="#0B1220"/>
+  <text x="48" y="44" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="10" letter-spacing="2.2" fill="#94A3B8">SEQUENCE · YOUTUBE</text>
+  <text x="48" y="78" font-family="Georgia, 'Times New Roman', serif" font-size="27" fill="#E8EEF7">The JS-free handshake</text>
+  <text x="48" y="100" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" fill="#94A3B8">Six messages, no player JavaScript, no signature deciphering.</text>
+
+  <!-- lifelines -->
+  <line x1="150" y1="164" x2="150" y2="452" stroke="#2A3548" stroke-dasharray="4 4"/>
+  <line x1="380" y1="164" x2="380" y2="452" stroke="#2A3548" stroke-dasharray="4 4"/>
+  <line x1="610" y1="164" x2="610" y2="452" stroke="#2A3548" stroke-dasharray="4 4"/>
+  <line x1="845" y1="164" x2="845" y2="452" stroke="#2A3548" stroke-dasharray="4 4"/>
+
+  <!-- headers -->
+  <rect x="55" y="112" width="190" height="50" rx="8" fill="#131C2E" stroke="#2A3548"/>
+  <text x="69" y="134" font-size="13" font-weight="600" fill="#E8EEF7">ytdlp-rs</text>
+  <text x="69" y="150" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9" fill="#94A3B8">Rust core</text>
+
+  <rect x="285" y="112" width="190" height="50" rx="8" fill="#131C2E" stroke="#2A3548"/>
+  <text x="299" y="134" font-size="13" font-weight="600" fill="#E8EEF7">youtube.com</text>
+  <text x="299" y="150" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9" fill="#94A3B8">watch page</text>
+
+  <rect x="515" y="112" width="190" height="50" rx="8" fill="#101B2E" stroke="#22C55E" stroke-width="1.5"/>
+  <text x="529" y="134" font-size="13" font-weight="600" fill="#E8EEF7">InnerTube</text>
+  <text x="529" y="150" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9" fill="#94A3B8">player · VISIONOS</text>
+
+  <rect x="750" y="112" width="190" height="50" rx="8" fill="#0F1728" stroke="#7DD3FC" stroke-dasharray="4 3"/>
+  <text x="764" y="134" font-size="13" font-weight="600" fill="#E8EEF7">googlevideo</text>
+  <text x="764" y="150" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9" fill="#94A3B8">media CDN</text>
+
+  <!-- messages -->
+  <line x1="150" y1="196" x2="374" y2="196" stroke="#7DD3FC" stroke-width="1.4" marker-end="url(#al)"/>
+  <rect x="228" y="180" width="74" height="14" fill="#0B1220"/>
+  <text x="265" y="191" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.5" fill="#7DD3FC">GET /watch</text>
+
+  <line x1="380" y1="240" x2="156" y2="240" stroke="#94A3B8" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#a)"/>
+  <rect x="226" y="224" width="78" height="14" fill="#0B1220"/>
+  <text x="265" y="235" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.5" fill="#94A3B8">visitorData</text>
+
+  <line x1="150" y1="292" x2="604" y2="292" stroke="#22C55E" stroke-width="1.6" marker-end="url(#aa)"/>
+  <rect x="342" y="276" width="94" height="14" fill="#0B1220"/>
+  <text x="389" y="287" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.5" fill="#22C55E">POST player</text>
+
+  <line x1="610" y1="336" x2="156" y2="336" stroke="#94A3B8" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#a)"/>
+  <rect x="352" y="320" width="62" height="14" fill="#0B1220"/>
+  <text x="383" y="331" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.5" fill="#94A3B8">formats</text>
+
+  <line x1="150" y1="390" x2="839" y2="390" stroke="#7DD3FC" stroke-width="1.4" marker-end="url(#al)"/>
+  <rect x="450" y="374" width="74" height="14" fill="#0B1220"/>
+  <text x="487" y="385" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.5" fill="#7DD3FC">Range GET</text>
+
+  <line x1="845" y1="434" x2="156" y2="434" stroke="#94A3B8" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#a)"/>
+  <rect x="451" y="418" width="78" height="14" fill="#0B1220"/>
+  <text x="490" y="429" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.5" fill="#94A3B8">206 chunks</text>
+
+  <!-- annotation -->
+  <line x1="48" y1="468" x2="932" y2="468" stroke="#2A3548"/>
+  <text x="490" y="494" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-style="italic" font-size="13.5" fill="#E8EEF7">No player JavaScript, no nsig, no PO token — and still 23 usable formats.</text>
+  <text x="490" y="530" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9" fill="#64748B">solid = request · dashed = response</text>
+</svg>
+
+    </div>
+    <p class="caption">Ranged requests are what make the rqh=1 media URLs usable.</p>
+  </div>
+</body>
+</html>

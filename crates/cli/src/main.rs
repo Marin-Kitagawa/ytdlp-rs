@@ -1,0 +1,258 @@
+//! `ytdlp` — the CLI surface. Flags mirror the ones users already type.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use clap::Parser;
+use ytdlp_core::download::{self, DEFAULT_TEMPLATE};
+use ytdlp_core::model::human_bytes;
+use ytdlp_core::{
+    extractor::extract_with, resolve, Ctx, Info, SelectError, Selection, DEFAULT_SELECTOR,
+};
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "ytdlp",
+    version,
+    about = "Rust port of yt-dlp (vertical slice): extract, list formats, download",
+    after_help = "Examples:\n  ytdlp -F https://site/page\n  ytdlp -f 'bv*[height<=1080]+ba/b' https://site/page\n  ytdlp -o \"D:/Media/%(title)s.%(ext)s\" -f best https://site/page"
+)]
+struct Cli {
+    /// Page or direct media URL
+    url: Option<String>,
+
+    /// Format selector (yt-dlp syntax)
+    #[arg(short = 'f', long, default_value = DEFAULT_SELECTOR)]
+    format: String,
+
+    /// List available formats and exit
+    #[arg(short = 'F', long = "list-formats")]
+    list_formats: bool,
+
+    /// Print the info dict as JSON and exit
+    #[arg(short = 'J', long = "dump-json")]
+    dump_json: bool,
+
+    /// Output path or template ("dir/" or "dir/%(title)s.%(ext)s")
+    #[arg(short = 'o', long = "output")]
+    output: Option<PathBuf>,
+
+    /// Resolve and print what would happen, without downloading
+    #[arg(long)]
+    simulate: bool,
+
+    /// Verbose extractor logging to stderr
+    #[arg(short = 'v', long)]
+    verbose: bool,
+
+    /// List registered extractors and exit
+    #[arg(long = "print-extractors")]
+    print_extractors: bool,
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match run(cli) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
+    if cli.print_extractors {
+        for key in ytdlp_core::extractor::registry_keys() {
+            println!("{key}");
+        }
+        return Ok(());
+    }
+
+    let ctx = if cli.verbose {
+        Ctx::verbose()
+    } else {
+        Ctx::new()
+    };
+    let url = cli.url.as_deref().ok_or("a URL is required (see --help)")?;
+    let info = extract_with(&ctx, url)?;
+
+    if cli.dump_json {
+        println!("{}", info.to_json()?);
+        return Ok(());
+    }
+
+    if cli.list_formats {
+        print_formats(&info);
+        return Ok(());
+    }
+
+    let selection = resolve(&info, &cli.format)?;
+    println!(
+        "{}  [{}]\n  selected: {}",
+        info.title,
+        info.id,
+        selection.summary()
+    );
+    if let Some(total) = selection.total_bytes() {
+        println!("  total:    ~{}", human_bytes(total));
+    }
+
+    if cli.simulate {
+        return Ok(());
+    }
+
+    let (out_dir, template) = destination(cli.output);
+    let mut last_report = 0u64;
+    let path = download::download_selection(
+        &selection,
+        &info,
+        &out_dir,
+        &template,
+        &mut |label, done, total| {
+            // Progress restarts at 0 for each file in a merge, so the delta
+            // must not subtract the previous file's count.
+            if done < last_report {
+                last_report = 0;
+            }
+            if should_report(last_report, done, total) {
+                last_report = done;
+                report_progress(label, done, total);
+            }
+        },
+    )?;
+    eprintln!();
+    println!("saved: {}", path.display());
+    Ok(())
+}
+
+/// Throttle progress output. `saturating_sub` matters: a merge restarts the
+/// byte count for the second file, and a raw subtraction panics there.
+fn should_report(last_report: u64, done: u64, total: Option<u64>) -> bool {
+    done.saturating_sub(last_report) >= 256 * 1024 || total == Some(done)
+}
+
+fn report_progress(label: &str, done: u64, total: Option<u64>) {
+    let name = Path::new(label)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(label);
+    match total {
+        Some(total) if total > 0 => {
+            let pct = (done as f64 / total as f64 * 100.0).min(100.0);
+            let width = 24usize;
+            let filled = ((pct / 100.0) * width as f64).round() as usize;
+            eprint!(
+                "\r  [{}] {:>5.1}%  {}/{}  {}",
+                "#".repeat(filled) + &".".repeat(width - filled),
+                pct,
+                human_bytes(done),
+                human_bytes(total),
+                name
+            );
+        }
+        _ => eprint!("\r  {}  {}", human_bytes(done), name),
+    }
+    let _ = std::io::stderr().flush();
+}
+
+fn destination(output: Option<PathBuf>) -> (PathBuf, String) {
+    match output {
+        None => (PathBuf::from("."), DEFAULT_TEMPLATE.to_string()),
+        Some(path) => {
+            let raw = path.to_string_lossy().to_string();
+            let looks_like_dir = raw.ends_with('/') || raw.ends_with('\\') || path.is_dir();
+            if looks_like_dir {
+                (path, DEFAULT_TEMPLATE.to_string())
+            } else {
+                let dir = path
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| PathBuf::from("."));
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| DEFAULT_TEMPLATE.to_string());
+                (dir, name)
+            }
+        }
+    }
+}
+
+fn print_formats(info: &Info) {
+    println!("{}  [{}]", info.title, info.id);
+    if let Some(uploader) = &info.uploader {
+        println!("  by {uploader}");
+    }
+    if let Some(duration) = info.duration_label() {
+        println!("  duration {duration}");
+    }
+    println!();
+    println!(
+        "{:<6} {:<7} {:<14} {:<18} {:>10}  {}",
+        "ID", "EXT", "RESOLUTION", "PROTOCOL", "SIZE", "CODECS"
+    );
+    println!("{}", "-".repeat(78));
+    for format in &info.formats {
+        let size = format
+            .bytes()
+            .map(human_bytes)
+            .unwrap_or_else(|| "~".to_string());
+        let codecs = match (&format.vcodec, &format.acodec) {
+            (Some(v), Some(a)) => format!("{v}/{a}"),
+            (Some(v), None) => v.clone(),
+            (None, Some(a)) => format!("?/{a}"),
+            (None, None) => "?".into(),
+        };
+        println!(
+            "{:<6} {:<7} {:<14} {:<18} {:>10}  {}",
+            format.format_id,
+            format.ext,
+            format.resolution().unwrap_or_else(|| "-".into()),
+            format.protocol,
+            size,
+            codecs
+        );
+    }
+    println!();
+    println!("hint: -f 'bv*+ba/b' merges best video + best audio, falling back to a single file");
+}
+
+#[allow(dead_code)]
+fn explain_no_match(err: SelectError) -> String {
+    match err {
+        SelectError::NoMatch(sel) => format!(
+            "no format matched `{sel}`. Run with -F to see available format ids and heights."
+        ),
+        other => other.to_string(),
+    }
+}
+
+#[allow(dead_code)]
+fn _assert_selection_used(_: &Selection) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn progress_throttle_survives_a_restarted_file() {
+        // Second file of a merge: done restarts at 0 while last_report is the
+        // first file's size. This used to panic with a subtraction overflow.
+        assert!(!should_report(73_403_376, 0, Some(61_979_811)));
+        assert!(should_report(0, 300 * 1024, None));
+    }
+
+    #[test]
+    fn progress_reports_on_threshold_and_completion() {
+        assert!(!should_report(1024 * 1024, 1024 * 1024 + 1000, None));
+        assert!(should_report(1024 * 1024, 1024 * 1024 + 300 * 1024, None));
+        assert!(should_report(
+            1024 * 1024,
+            1024 * 1024 + 1000,
+            Some(1024 * 1024 + 1000)
+        ));
+    }
+}

@@ -1,0 +1,14 @@
+[package]
+name = "ytdlp-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Command-line surface for ytdlp-rs"
+
+[[bin]]
+name = "ytdlp"
+path = "src/main.rs"
+
+[dependencies]
+ytdlp-core = { path = "../core" }
+clap.workspace = true

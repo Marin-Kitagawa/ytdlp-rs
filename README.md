@@ -1,0 +1,226 @@
+# ytdlp-rs
+
+**A Rust port of [yt-dlp](https://github.com/yt-dlp/yt-dlp)** — one extraction engine, three shells: a CLI, a GPUI Kit desktop app, and an Android app.
+
+[![License: Unlicense](https://img.shields.io/badge/license-Unlicense-22C55E)](LICENSE)
+[![Rust 1.100](https://img.shields.io/badge/rust-1.100-orange)](https://www.rust-lang.org)
+[![Status: vertical slice](https://img.shields.io/badge/status-vertical%20slice-yellow)](#what-is-not-ported)
+
+> **Scope, stated up front.** Upstream yt-dlp is 939 extractor modules and roughly 222k lines of Python. This repository is a production-grade *vertical slice*: the engine, the `-f` selector semantics, the download path, and all three surfaces are real. Site coverage is not. See [What is not ported](#what-is-not-ported).
+
+<img src="docs/diagrams/architecture.svg" alt="Architecture: the CLI, GPUI Kit desktop app and Android app all call the same ytdlp-core engine, which uses an extractor registry for network extraction and a downloader for ranged HTTP and ffmpeg merging." width="100%">
+
+## Why this shape
+
+GPUI Kit is a desktop framework: its own documentation targets macOS, Windows and Linux. It has no Android or iOS backend, so a mobile app cannot be built with it.
+
+The response is not to duplicate the engine. It is one pure-Rust core with three consumers:
+
+- **CLI** links the core directly.
+- **Desktop** links the core directly and renders with GPUI Kit.
+- **Android** loads the same core as `libytdlp_rs.so` over JNI and renders with Kotlin + Compose.
+
+The mobile app therefore gets identical extraction, selection and download behaviour without reimplementing any of it.
+
+## What works
+
+| Piece | State |
+| --- | --- |
+| `ytdlp-core` — model, `-f` selector, extractor registry, downloader, ffmpeg merge | done, 30 unit tests |
+| YouTube — InnerTube via visionOS + `visitorData`, ANDROID fallback, ranged media download | verified end-to-end |
+| `ytdlp` CLI — `-F`, `-J`, `-f`, `-o`, `--simulate`, `--print-extractors` | verified on live URLs, 2 CLI tests |
+| `ytdlp-desktop` — GPUI Kit app | built, run, GUI download verified through the accessibility tree |
+| `ytdlp-ffi` — JNI surface | builds for arm64-v8a and x86_64 |
+| Android app — Kotlin + Compose | APK builds and packages both ABIs |
+
+Release binaries (Windows, x86_64): `ytdlp.exe` 4.9 MB, `ytdlp-desktop.exe` 28.2 MB.
+
+## Quick start
+
+```powershell
+# list formats
+ytdlp -F "https://www.youtube.com/watch?v=4TqZZrLD6jI"
+
+# resolve without downloading (see what would merge)
+ytdlp --simulate -f "bv*[height<=720]+ba/b" "<URL>"
+
+# download, merging video and audio when needed
+ytdlp -o "D:/Media/" -f "bv*+ba/b" "<URL>"
+
+# JSON info dict, same shape as yt-dlp's -J
+ytdlp -J "<URL>"
+
+# desktop app, optionally pre-loaded
+ytdlp-desktop
+$env:YTDLP_RS_URL="<URL>"; ytdlp-desktop
+```
+
+`ytdlp-desktop` needs `ffmpeg` on `PATH` only when the selection is a merge; single-file downloads work without it.
+
+## How it works
+
+### Format selection
+
+The selector is the part of yt-dlp worth getting exactly right, so it is a parser, not a string comparison.
+
+| Syntax | Meaning |
+| --- | --- |
+| `best` / `b`, `worst` / `w` | best or worst combined stream |
+| `bestvideo` / `bv`, `bestaudio` / `ba` | strictly video-only / audio-only |
+| `bv*`, `ba*` | allow a combined stream as a fallback |
+| `137+140` | explicit format ids, merged |
+| `bv*[height<=1080]+ba/b` | filters, a merge, and an ordered fallback chain |
+| `all`, `mergeall` | every matching format |
+
+Filters support `=`, `!=`, `<`, `<=`, `>`, `>=`, `^=`, `$=` over `height`, `width`, `fps`, `tbr`, `vbr`, `abr`, `asr`, `filesize`, `ext`, `vcodec`, `acodec`, `protocol`, `format_id`, `lang`, `format_note`, with `K`/`M`/`G` suffixes (`filesize<100M`).
+
+Two deliberate behaviours go beyond a naive implementation:
+
+1. `bv*+ba/b` falls back to a single progressive file when a site exposes no split streams.
+2. If the chosen video stream already carries audio, a requested separate audio track is dropped instead of being merged twice.
+
+### Extraction
+
+```rust
+pub trait Extractor: Send + Sync {
+    fn key(&self) -> &'static str;
+    fn suitable(&self, url: &str) -> bool;
+    fn extract(&self, ctx: &Ctx, url: &str) -> Result<Info, Error>;
+}
+```
+
+Three implementations ship: `youtube`, `generic` (OpenGraph, `<video>`/`<source>`, JSON-LD, media-URL scan), and `direct` (a URL that already points at a file or manifest). Adding a site is one module and one line in the registry.
+
+### YouTube
+
+YouTube is the hard case, and it is solved without a JavaScript runtime.
+
+<img src="docs/diagrams/youtube-flow.svg" alt="Sequence: the client reads visitorData from the watch page, posts it to the InnerTube player endpoint as the visionOS client, receives direct format URLs, then downloads media from googlevideo with ranged requests." width="100%">
+
+1. GET the watch page and read `visitorData`.
+2. POST the InnerTube `player` endpoint as the **visionOS** client (the client upstream uses for JS-free playback), falling back to **ANDROID** if visionOS refuses.
+3. Parse `streamingData`: map itags, MIME codecs, `abr`/`vbr`, sizes; drop duplicates, `signatureCipher` entries (nsig), and manifests (`.m3u8`/`.mpd`, which the downloader cannot enumerate).
+
+Media URLs from YouTube carry `rqh=1`: a plain GET stalls or 403s, and some clients cap the range size. The downloader sends sequential ranged requests — 8 MiB per request, dropping to 128 KiB when a server refuses — so merged downloads work without a full-file GET.
+
+This is the most fragile part of the port. If YouTube retires those clients, extraction fails with a clear error instead of returning dead URLs. No cookies, no PO-token provider, no JavaScript.
+
+### Downloading
+
+- Streaming writes with progress, `Range` fallback for servers that require it.
+- Merge via `ffmpeg -c copy` into `mp4`, `webm` or `mkv` depending on the codec pair.
+- Output templates: `%(title)s`, `%(id)s`, `%(uploader)s`, `%(duration)s`, `%(format_id)s`, `%(ext)s`, `%(webpage_url)s`, sanitised per platform.
+
+### Desktop UI
+
+Operate-mode design: a dense dark instrument panel, one signal-green accent, and the format selector exposed rather than hidden. Format IDs, codecs, sizes and the selector use **FiraCode Nerd Font**; prose uses the system sans (Segoe UI Variable on this machine). Every control is keyboard reachable and exposed through AccessKit — the GUI download was verified by invoking the button through the UIA tree, not by clicking pixels.
+
+Tokens are in [DESIGN.md](DESIGN.md); product constraints are in [PRODUCT.md](PRODUCT.md).
+
+### Android
+
+Kotlin + Compose (Material 3), edge-to-edge, 48 dp touch targets, `ACTION_SEND` for links shared from a browser.
+
+| Tool | Version |
+| --- | --- |
+| AGP | 9.5.3 (built-in Kotlin; do **not** apply `org.jetbrains.kotlin.android`) |
+| Gradle | 9.9.2 |
+| Kotlin Compose plugin | 2.4.21 |
+| Compose BOM | 2026.11.01 |
+| NDK | 30.0.16248370 |
+| compileSdk | 37 + `compileSdkMinor = 2` |
+| minSdk / targetSdk | 26 / 37 |
+
+JNI contract (`crates/ffi/src/android.rs`):
+
+| Kotlin | Returns |
+| --- | --- |
+| `NativeEngine.probeJson(url)` | `{ title, id, extractor, formats[], selection{}, error }` |
+| `NativeEngine.download(url, selector, destDir)` | `{ ok, path, error }` |
+
+Progress across JNI is not wired yet: the Compose UI shows an indeterminate bar and the final path.
+
+## Repository layout
+
+```
+crates/
+  core/      media model, selector engine, extractors, HTTP, downloader
+  cli/       the `ytdlp` binary
+  desktop/   GPUI Kit application
+  ffi/       cdylib exported as libytdlp_rs.so (JNI)
+android/     Gradle project, Kotlin/Compose UI, JNI declarations
+docs/
+  diagrams/  editable SVG sources and self-contained HTML pages
+scripts/     build-android.ps1
+```
+
+## Building
+
+```powershell
+cargo build --release          # target\release\ytdlp.exe + ytdlp-desktop.exe
+cargo test --workspace
+```
+
+Android:
+
+```powershell
+sdkmanager "ndk;30.0.16248370" "platforms;android-37.2"
+rustup target add aarch64-linux-android x86_64-linux-android
+cargo install cargo-ndk
+pwsh -File scripts/build-android.ps1 -Release
+# or, manually:
+cargo ndk -t arm64-v8a -t x86_64 -o android/app/src/main/jniLibs build --release -p ytdlp-ffi
+cd android; ./gradlew assembleDebug
+```
+
+Output: `android/app/build/outputs/apk/debug/app-debug.apk` — 36,746,690 bytes, `dev.ytdlprs`, minSdk 26, targetSdk 37, with `lib/arm64-v8a/libytdlp_rs.so` (6,006,776 B) and `lib/x86_64/libytdlp_rs.so` (6,093,328 B).
+
+The emulator on the build machine requires WHPX/AEHD (administrator + reboot), and no physical device was attached, so the APK has been built and inspected but not launched.
+
+## Verification
+
+- `cargo test --workspace` — **32 tests** (30 core, 2 CLI), no warnings, `cargo fmt --check` clean.
+- CLI on live pages: extraction, format listing, selector fallback, and a 788,493-byte download.
+- YouTube, `watch?v=4TqZZrLD6jI`:
+  - 23 formats extracted, title/uploader/duration correct (02:49:24).
+  - single video-only format: 73,403,376 bytes.
+  - split streams `394+139` merged: 136,141,195 bytes; ffprobe reports AV1 256×144 + AAC stereo, duration 10164 s.
+- Desktop: live extraction rendered, and Download invoked via AccessKit/UIA produced the same bytes as the CLI.
+- Android: APK assembled and inspected (manifest, ABIs, packaged libraries).
+
+## What is not ported
+
+- **939 extractors → 3.** No Vimeo, Twitch, SoundCloud, etc.
+- **No JavaScript runtime.** YouTube works through the visionOS/ANDROID clients; nsig deciphering, PO tokens and `--extractor-args` are absent.
+- HLS/DASH manifests are not enumerated; only direct HTTPS formats are exposed. No segment downloading.
+- No playlists, channels, subtitles, thumbnails-on-disk, metadata embedding, cookies, authentication, live streams or `--exec` hooks.
+- Android has not been run on a device here.
+
+## Adding an extractor
+
+```rust
+// crates/core/src/extractor/mysite.rs
+pub struct MySite;
+
+impl Extractor for MySite {
+    fn key(&self) -> &'static str { "mysite" }
+    fn suitable(&self, url: &str) -> bool { url.contains("mysite.example/v/") }
+    fn extract(&self, ctx: &Ctx, url: &str) -> Result<Info, Error> {
+        // return an Info whose Formats have accurate vcodec/acodec
+        // ("none" for an absent stream; the selector depends on it)
+        todo!()
+    }
+}
+```
+
+Register it in `crates/core/src/extractor/mod.rs`. A technically accurate `vcodec`/`acodec` matters more than the site's labels: the selector and the merge guard both read them.
+
+## Design notes
+
+- [PRODUCT.md](PRODUCT.md) — what this is for, what it refuses to claim.
+- [DESIGN.md](DESIGN.md) — tokens, type, layout, motion rules.
+- [docs/diagrams](docs/diagrams) — the two diagrams above, with editable SVG sources and self-contained HTML pages.
+
+## License
+
+[Unlicense](LICENSE). yt-dlp is published under the Unlicense; ported logic keeps attribution to the upstream project.

@@ -1,0 +1,15 @@
+[package]
+name = "ytdlp-core"
+description = "Rust port of yt-dlp: format model, selector engine, extractor registry, downloader"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+ureq.workspace = true
+regex.workspace = true
+once_cell.workspace = true
+thiserror.workspace = true
+url = "2"
