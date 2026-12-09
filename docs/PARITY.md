@@ -23,8 +23,8 @@ Everything below is scored against that target.
 | Rate limit | **Same** | `-r/--limit-rate` with `K`/`M`/`G` suffixes. |
 | `.part` / direct writes | **Same** | `--part` (default) / `--no-part`. |
 | Merge | **Same** | `ffmpeg -c copy`, container chosen from codecs. |
-| Concurrent fragments | **Missing** | Single connection per file. |
-| HLS / DASH | **Missing** | Manifests are dropped, not enumerated. |
+| Concurrent fragments | **Same** | `-N` for HLS/DASH, ordered assembly, per-fragment retries. |
+| HLS / DASH | **Partial** | VOD HLS + DASH, byte ranges, init maps, concurrent fragments. No AES-128, DRM, live, or low-latency HLS. |
 | Cookies / auth / proxy | **Partial** | Netscape `cookies.txt`, proxy, User-Agent and Referer. No browser cookie extraction, netrc, or credentials. |
 | Post-processing | **Partial** | `-x`, remux, recode, embed thumbnail/metadata. No subtitles, chapters, SponsorBlock. |
 | Playlists / channels | **Partial** | Flat YouTube playlists, `-a` batch, `--playlist-end`. No channel/`--playlist-items`. |
@@ -44,7 +44,7 @@ Everything below is scored against that target.
 | `-r, --limit-rate` | yes | yes | same |
 | `--throttled-rate` | abort/retry slow | not implemented | missing |
 | `--http-chunk-size` | configurable | fixed 8 MiB / 128 KiB | partial |
-| `-N, --concurrent-fragments` | yes | no | missing |
+| `-N, --concurrent-fragments` | yes | yes (HLS/DASH) | same |
 | Overwrite policy | `--no-overwrites`, `--force-overwrites` | always overwrite | missing |
 | `--download-sections` | yes | no | missing |
 | Live from start | yes | no | missing |
@@ -72,9 +72,9 @@ Run on Windows against `https://www.youtube.com/watch?v=4TqZZrLD6jI`, itag `394`
 
 ## CLI surface
 
-Implemented: `-f`, `-S`, `-F`, `-J`, `-o`, `--simulate`, `-v`, `--print-extractors`, `-c`, `--no-continue`, `--part`, `--no-part`, `-R`, `-r`, `--proxy`, `--user-agent`, `--referer`, `--cookies`, `-a`, `--flat-playlist`, `--playlist-end`, `-x`, `--audio-format`, `--remux-video`, `--recode-video`, `--embed-thumbnail`, `--embed-metadata`, `-k`.
+Implemented: `-f`, `-S`, `-F`, `-J`, `-o`, `--simulate`, `-v`, `--print-extractors`, `-c`, `--no-continue`, `--part`, `--no-part`, `-R`, `-r`, `--proxy`, `--user-agent`, `--referer`, `--cookies`, `-a`, `--flat-playlist`, `--playlist-end`, `-x`, `--audio-format`, `--remux-video`, `--recode-video`, `--embed-thumbnail`, `--embed-metadata`, `-k`, `-N`, `--fragment-retries`.
 
-Not implemented (upstream accepts them): `-N`, `--throttled-rate`, `--http-chunk-size`, `--no-overwrites`, `--force-overwrites`, `--download-sections`, `--live-from-start`, `--cookies-from-browser`, `--netrc`, `--exec`, `--print`, `--archive-file`, `--playlist-items`, config files.
+Not implemented (upstream accepts them): `--throttled-rate`, `--http-chunk-size`, `--no-overwrites`, `--force-overwrites`, `--download-sections`, `--live-from-start`, `--cookies-from-browser`, `--netrc`, `--exec`, `--print`, `--archive-file`, `--playlist-items`, config files.
 
 ## Parity harness
 
