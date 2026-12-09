@@ -6,8 +6,9 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use ytdlp_core::download::{self, DEFAULT_TEMPLATE};
-use ytdlp_core::playlist::{extract_playlist_with, is_playlist_url, read_batch_file};
 use ytdlp_core::model::human_bytes;
+use ytdlp_core::playlist::{extract_playlist_with, is_playlist_url, read_batch_file};
+use ytdlp_core::postprocess::{self, MediaMetadata, PostProcessOptions};
 use ytdlp_core::{
     extractor::extract_with, resolve, resolve_sorted, Ctx, Info, SelectError, Selection,
     DEFAULT_SELECTOR,
@@ -107,6 +108,34 @@ struct Cli {
     /// Stop after N playlist entries
     #[arg(long = "playlist-end")]
     playlist_end: Option<usize>,
+
+    /// Extract audio into a separate file
+    #[arg(short = 'x', long = "extract-audio")]
+    extract_audio: bool,
+
+    /// Audio format for -x: mp3, m4a, flac, opus, wav, best
+    #[arg(long = "audio-format")]
+    audio_format: Option<String>,
+
+    /// Remux into another container using stream copy
+    #[arg(long = "remux-video")]
+    remux_video: Option<String>,
+
+    /// Re-encode into another container
+    #[arg(long = "recode-video")]
+    recode_video: Option<String>,
+
+    /// Embed the video thumbnail
+    #[arg(long = "embed-thumbnail")]
+    embed_thumbnail: bool,
+
+    /// Embed title/artist/comment metadata
+    #[arg(long = "embed-metadata")]
+    embed_metadata: bool,
+
+    /// Keep the source video after postprocessing
+    #[arg(short = 'k', long = "keep-video")]
+    keep_video: bool,
 }
 
 fn main() -> ExitCode {
@@ -211,12 +240,7 @@ fn process_url(cli: &Cli, ctx: &Ctx, url: &str) -> Result<(), Box<dyn std::error
             playlist.entries.len()
         );
         for (index, entry) in playlist.entries.iter().enumerate() {
-            eprintln!(
-                "[{}/{}] {}",
-                index + 1,
-                playlist.entries.len(),
-                entry.title
-            );
+            eprintln!("[{}/{}] {}", index + 1, playlist.entries.len(), entry.title);
             process_single(cli, ctx, &entry.url)?;
         }
         return Ok(());
@@ -224,11 +248,7 @@ fn process_url(cli: &Cli, ctx: &Ctx, url: &str) -> Result<(), Box<dyn std::error
     process_single(cli, ctx, url)
 }
 
-fn process_single(
-    cli: &Cli,
-    ctx: &Ctx,
-    url: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
+fn process_single(cli: &Cli, ctx: &Ctx, url: &str) -> Result<(), Box<dyn std::error::Error>> {
     let info = extract_with(ctx, url)?;
 
     if cli.dump_json {
@@ -287,6 +307,55 @@ fn process_single(
     )?;
     eprintln!();
     println!("saved: {}", path.display());
+
+    let wants_post = cli.extract_audio
+        || cli.audio_format.is_some()
+        || cli.remux_video.is_some()
+        || cli.recode_video.is_some()
+        || cli.embed_thumbnail
+        || cli.embed_metadata;
+    if wants_post {
+        let thumbnail = if cli.embed_thumbnail {
+            info.thumbnail
+                .as_deref()
+                .map(|url| {
+                    let thumb = out_dir.join(format!("{}.thumb.jpg", info.id));
+                    fetch_thumbnail(url, &thumb).map(|_| thumb)
+                })
+                .transpose()?
+        } else {
+            None
+        };
+        let metadata = cli.embed_metadata.then(|| {
+            MediaMetadata::from_info_fields(
+                &info.title,
+                info.uploader.as_deref(),
+                &info.webpage_url,
+            )
+        });
+        let options = PostProcessOptions {
+            extract_audio: cli.extract_audio,
+            audio_format: cli.audio_format.clone(),
+            remux_video: cli.remux_video.clone(),
+            recode_video: cli.recode_video.clone(),
+            embed_thumbnail: cli.embed_thumbnail,
+            embed_metadata: cli.embed_metadata,
+            keep_video: cli.keep_video,
+        };
+        let result = postprocess::run(&path, thumbnail.as_deref(), metadata.as_ref(), &options)?;
+        println!("postprocessed: {}", result.primary.display());
+        if let Some(thumb) = thumbnail {
+            let _ = std::fs::remove_file(thumb);
+        }
+    }
+    Ok(())
+}
+
+fn fetch_thumbnail(url: &str, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let response = ytdlp_core::http::agent().get(url).call()?;
+    let mut reader = response.into_reader();
+    let mut file = std::fs::File::create(path)?;
+    std::io::copy(&mut reader, &mut file)?;
     Ok(())
 }
 
