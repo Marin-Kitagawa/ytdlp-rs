@@ -2,8 +2,11 @@ pub mod direct;
 pub mod generic;
 pub mod youtube;
 
+use std::sync::{Arc, Mutex};
+
 use once_cell::sync::Lazy;
 
+use crate::auth::{CookieJar, NetOptions};
 use crate::http;
 use crate::model::Info;
 use crate::Error;
@@ -15,21 +18,66 @@ pub use youtube::YoutubeExtractor;
 pub struct Ctx {
     pub agent: ureq::Agent,
     pub verbose: bool,
+    /// User agent, referer, proxy and cookie options for this operation.
+    pub net: NetOptions,
+    /// Cookies loaded from `net.cookie_file`, plus any captured `Set-Cookie`
+    /// headers. Shared behind `Arc<Mutex<_>>` so `Request` can absorb responses.
+    pub cookies: Arc<Mutex<CookieJar>>,
 }
 
 impl Ctx {
     pub fn new() -> Self {
-        Self {
-            agent: http::agent(),
-            verbose: false,
-        }
+        Self::with_net(NetOptions::default())
     }
 
     pub fn verbose() -> Self {
         Self {
-            agent: http::agent(),
             verbose: true,
+            ..Self::new()
         }
+    }
+
+    /// Build a context with network/auth options. A missing or unreadable
+    /// cookie file is logged and treated as an empty jar, so extraction can
+    /// still proceed (matching the engine's best-effort style).
+    pub fn with_net(net: NetOptions) -> Self {
+        Self::build(net, false)
+    }
+
+    /// Like [`Ctx::with_net`] but with verbose extractor logging.
+    pub fn verbose_with_net(net: NetOptions) -> Self {
+        Self::build(net, true)
+    }
+
+    fn build(net: NetOptions, verbose: bool) -> Self {
+        let agent = http::agent_with(&net);
+        let jar = net
+            .cookie_file
+            .as_ref()
+            .and_then(|path| match CookieJar::load(path) {
+                Ok(jar) => Some(jar),
+                Err(err) => {
+                    eprintln!(
+                        "[ytdlp-rs] could not read cookie file {}: {err}",
+                        path.display()
+                    );
+                    None
+                }
+            })
+            .unwrap_or_default();
+
+        Self {
+            agent,
+            verbose,
+            net,
+            cookies: Arc::new(Mutex::new(jar)),
+        }
+    }
+
+    /// Start a request that applies the context's user agent, referer and
+    /// cookies, and captures `Set-Cookie` from the response.
+    pub fn request(&self, url: &str) -> http::Request<'_> {
+        http::Request::new(&self.agent, &self.net, &self.cookies, url)
     }
 
     pub fn log(&self, message: impl AsRef<str>) {
