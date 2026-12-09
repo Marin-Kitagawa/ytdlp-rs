@@ -13,7 +13,7 @@ pub mod selector;
 
 pub use extractor::{extract, Ctx, Extractor};
 pub use model::{human_bytes, Format, Info};
-pub use selector::{resolve, SelectError, Selection, Selector, DEFAULT_SELECTOR};
+pub use selector::{resolve, resolve_sorted, SelectError, Selection, Selector, DEFAULT_SELECTOR};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

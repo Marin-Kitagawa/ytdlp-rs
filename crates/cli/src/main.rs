@@ -8,7 +8,8 @@ use clap::Parser;
 use ytdlp_core::download::{self, DEFAULT_TEMPLATE};
 use ytdlp_core::model::human_bytes;
 use ytdlp_core::{
-    extractor::extract_with, resolve, Ctx, Info, SelectError, Selection, DEFAULT_SELECTOR,
+    extractor::extract_with, resolve, resolve_sorted, Ctx, Info, SelectError, Selection,
+    DEFAULT_SELECTOR,
 };
 
 #[derive(Parser, Debug)]
@@ -25,6 +26,10 @@ struct Cli {
     /// Format selector (yt-dlp syntax)
     #[arg(short = 'f', long, default_value = DEFAULT_SELECTOR)]
     format: String,
+
+    /// Sort formats before selection (-S syntax, e.g. "res:1080,ext:mp4")
+    #[arg(short = 'S', long = "format-sort", allow_hyphen_values = true)]
+    format_sort: Option<String>,
 
     /// List available formats and exit
     #[arg(short = 'F', long = "list-formats")]
@@ -112,7 +117,10 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    let selection = resolve(&info, &cli.format)?;
+    let selection = match cli.format_sort.as_deref() {
+        Some(sort) => resolve_sorted(&info, &cli.format, sort)?,
+        None => resolve(&info, &cli.format)?,
+    };
     println!(
         "{}  [{}]\n  selected: {}",
         info.title,

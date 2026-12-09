@@ -385,7 +385,189 @@ fn best_audio(mut pool: Vec<Format>) -> Option<Format> {
     pool.into_iter().next()
 }
 
-fn pick(info: &Info, part: &Part) -> Vec<Format> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SortKey {
+    Resolution,
+    Fps,
+    Ext,
+    Vcodec,
+    Acodec,
+    Codec,
+    Size,
+    Tbr,
+    Abr,
+    Vbr,
+    Asr,
+    Id,
+    Protocol,
+    Lang,
+    HasVideo,
+    HasAudio,
+}
+
+#[derive(Debug, Clone)]
+pub struct SortField {
+    key: SortKey,
+    ascending: bool,
+    preferred: Vec<String>,
+}
+
+/// Parse yt-dlp's `-S` syntax: `res:1080,fps,codec:h264`, `+size`, `-br`.
+pub fn parse_sort(spec: &str) -> Result<Vec<SortField>, SelectError> {
+    let mut fields = Vec::new();
+    for raw in spec.split(',') {
+        let raw = raw.trim();
+        if raw.is_empty() {
+            continue;
+        }
+        let (ascending, rest) = if let Some(rest) = raw.strip_prefix('+') {
+            (true, rest)
+        } else if let Some(rest) = raw.strip_prefix('-') {
+            (false, rest)
+        } else {
+            (false, raw)
+        };
+        let mut parts = rest.split(':');
+        let name = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+        let preferred: Vec<String> = parts
+            .map(|value| value.trim().to_ascii_lowercase())
+            .filter(|value| !value.is_empty())
+            .collect();
+        let key = match name.as_str() {
+            "res" | "resolution" => SortKey::Resolution,
+            "fps" => SortKey::Fps,
+            "ext" => SortKey::Ext,
+            "vcodec" => SortKey::Vcodec,
+            "acodec" => SortKey::Acodec,
+            "codec" => SortKey::Codec,
+            "size" | "filesize" => SortKey::Size,
+            "br" | "tbr" => SortKey::Tbr,
+            "abr" => SortKey::Abr,
+            "vbr" => SortKey::Vbr,
+            "asr" => SortKey::Asr,
+            "id" => SortKey::Id,
+            "proto" | "protocol" => SortKey::Protocol,
+            "lang" | "language" => SortKey::Lang,
+            "hasvid" => SortKey::HasVideo,
+            "hasaud" => SortKey::HasAudio,
+            _ => {
+                return Err(SelectError::Parse(format!(
+                    "unknown format-sort field `{name}`"
+                )))
+            }
+        };
+        fields.push(SortField {
+            key,
+            ascending,
+            preferred,
+        });
+    }
+    Ok(fields)
+}
+
+fn number(value: Option<f64>) -> f64 {
+    value.unwrap_or(0.0)
+}
+
+fn preferred_text(actual: &str, preferred: &[String]) -> (usize, String) {
+    // A higher score must mean "more preferred", because the default sort
+    // direction is descending (matching yt-dlp's -S).
+    let score = preferred
+        .iter()
+        .position(|value| value.eq_ignore_ascii_case(actual))
+        .map(|position| preferred.len() - position)
+        .unwrap_or(0);
+    (score, actual.to_ascii_lowercase())
+}
+
+fn codec_score(actual: &str, preferred: &[String]) -> usize {
+    let actual = actual.to_ascii_lowercase();
+    preferred
+        .iter()
+        .position(|value| actual == *value || actual.starts_with(value.as_str()))
+        .map(|position| preferred.len() - position)
+        .unwrap_or(0)
+}
+
+fn compare_field(a: &Format, b: &Format, field: &SortField) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match field.key {
+        SortKey::Resolution => (a.height.unwrap_or(0), a.width.unwrap_or(0))
+            .cmp(&(b.height.unwrap_or(0), b.width.unwrap_or(0))),
+        SortKey::Fps => number(a.fps.map(f64::from))
+            .partial_cmp(&number(b.fps.map(f64::from)))
+            .unwrap_or(Ordering::Equal),
+        SortKey::Ext => {
+            let left = preferred_text(&a.ext, &field.preferred);
+            let right = preferred_text(&b.ext, &field.preferred);
+            left.cmp(&right)
+        }
+        SortKey::Vcodec => {
+            let left = codec_score(a.vcodec.as_deref().unwrap_or("unknown"), &field.preferred);
+            let right = codec_score(b.vcodec.as_deref().unwrap_or("unknown"), &field.preferred);
+            left.cmp(&right)
+        }
+        SortKey::Acodec => {
+            let left = codec_score(a.acodec.as_deref().unwrap_or("unknown"), &field.preferred);
+            let right = codec_score(b.acodec.as_deref().unwrap_or("unknown"), &field.preferred);
+            left.cmp(&right)
+        }
+        SortKey::Codec => {
+            let rank = |format: &Format| {
+                let v = codec_score(
+                    format.vcodec.as_deref().unwrap_or("unknown"),
+                    &field.preferred,
+                );
+                let a = codec_score(
+                    format.acodec.as_deref().unwrap_or("unknown"),
+                    &field.preferred,
+                );
+                v.max(a)
+            };
+            rank(a).cmp(&rank(b))
+        }
+        SortKey::Size => a.bytes().unwrap_or(0).cmp(&b.bytes().unwrap_or(0)),
+        SortKey::Tbr => number(a.tbr)
+            .partial_cmp(&number(b.tbr))
+            .unwrap_or(Ordering::Equal),
+        SortKey::Abr => number(a.abr)
+            .partial_cmp(&number(b.abr))
+            .unwrap_or(Ordering::Equal),
+        SortKey::Vbr => number(a.vbr)
+            .partial_cmp(&number(b.vbr))
+            .unwrap_or(Ordering::Equal),
+        SortKey::Asr => a.asr.unwrap_or(0).cmp(&b.asr.unwrap_or(0)),
+        SortKey::Id => a.format_id.cmp(&b.format_id),
+        SortKey::Protocol => a.protocol.cmp(&b.protocol),
+        SortKey::Lang => a.language.cmp(&b.language),
+        SortKey::HasVideo => a.has_video().cmp(&b.has_video()),
+        SortKey::HasAudio => a.has_audio().cmp(&b.has_audio()),
+    }
+}
+
+/// Sort formats in place using a `-S` specification.
+pub fn apply_sort(formats: &mut [Format], spec: &str) -> Result<(), SelectError> {
+    let fields = parse_sort(spec)?;
+    if fields.is_empty() {
+        return Ok(());
+    }
+    formats.sort_by(|a, b| {
+        for field in &fields {
+            let ordering = compare_field(a, b, field);
+            if ordering != std::cmp::Ordering::Equal {
+                return if field.ascending {
+                    ordering
+                } else {
+                    ordering.reverse()
+                };
+            }
+        }
+        std::cmp::Ordering::Equal
+    });
+    Ok(())
+}
+
+fn pick(info: &Info, part: &Part, ordered: bool) -> Vec<Format> {
     let usable: Vec<Format> = info
         .formats
         .iter()
@@ -400,7 +582,9 @@ fn pick(info: &Info, part: &Part) -> Vec<Format> {
             .collect(),
         Kind::All | Kind::MergeAll => {
             let mut all = usable;
-            all.sort_by(|a, b| video_score(b).cmp(&video_score(a)));
+            if !ordered {
+                all.sort_by(|a, b| video_score(b).cmp(&video_score(a)));
+            }
             all
         }
         Kind::BestVideo => {
@@ -408,18 +592,29 @@ fn pick(info: &Info, part: &Part) -> Vec<Format> {
             if !part.allow_both {
                 pool.retain(|f| !f.has_audio());
             }
-            highest(pool).into_iter().collect()
+            if ordered {
+                pool.into_iter().next().into_iter().collect()
+            } else {
+                highest(pool).into_iter().collect()
+            }
         }
         Kind::BestAudio => {
             let mut pool: Vec<Format> = usable.into_iter().filter(|f| f.has_audio()).collect();
             if !part.allow_both {
                 pool.retain(|f| !f.has_video());
             }
-            best_audio(pool).into_iter().collect()
+            if ordered {
+                pool.into_iter().next().into_iter().collect()
+            } else {
+                best_audio(pool).into_iter().collect()
+            }
         }
         Kind::Worst => {
-            let pool: Vec<Format> = usable;
-            lowest(pool).into_iter().collect()
+            if ordered {
+                usable.into_iter().last().into_iter().collect()
+            } else {
+                lowest(usable).into_iter().collect()
+            }
         }
         Kind::Best => {
             let mut combined: Vec<Format> = usable
@@ -430,7 +625,11 @@ fn pick(info: &Info, part: &Part) -> Vec<Format> {
             if combined.is_empty() {
                 combined = usable.into_iter().filter(|f| f.has_video()).collect();
             }
-            highest(combined).into_iter().collect()
+            if ordered {
+                combined.into_iter().next().into_iter().collect()
+            } else {
+                highest(combined).into_iter().collect()
+            }
         }
     }
 }
@@ -495,11 +694,27 @@ pub fn resolve(info: &Info, selector: &str) -> Result<Selection, SelectError> {
 }
 
 pub fn resolve_parsed(info: &Info, selector: &Selector) -> Result<Selection, SelectError> {
+    resolve_inner(info, selector, false)
+}
+
+/// Resolve after applying a yt-dlp `-S` sort specification.
+pub fn resolve_sorted(info: &Info, selector: &str, sort: &str) -> Result<Selection, SelectError> {
+    let parsed = Selector::parse(selector)?;
+    let mut sorted = info.clone();
+    apply_sort(&mut sorted.formats, sort)?;
+    resolve_inner(&sorted, &parsed, true)
+}
+
+fn resolve_inner(
+    info: &Info,
+    selector: &Selector,
+    ordered: bool,
+) -> Result<Selection, SelectError> {
     for alternative in &selector.alternatives {
         let mut picked: Vec<Format> = Vec::new();
         let mut complete = true;
         for part in alternative {
-            let mut got = pick(info, part);
+            let mut got = pick(info, part, ordered);
             if got.is_empty() {
                 complete = false;
                 break;
@@ -677,6 +892,26 @@ mod tests {
         let sel = resolve(&info, DEFAULT_SELECTOR).unwrap();
         assert_eq!(sel.format_id, "0");
         assert!(!sel.requires_merge);
+    }
+
+    #[test]
+    fn format_sort_changes_best_selection() {
+        let mut info = Info::new("test", "https://example.test/v/3");
+        info.formats = vec![
+            fmt("a", 1920, 1080, "av01", "none", "mp4"),
+            fmt("b", 1920, 1080, "avc1", "none", "mp4"),
+            fmt("c", 1280, 720, "avc1", "none", "mp4"),
+        ];
+        // Ascending resolution picks the smallest video.
+        let low = resolve_sorted(&info, "bestvideo", "+res").unwrap();
+        assert_eq!(low.format_id, "c");
+        // Descending resolution keeps the original order on ties.
+        let high = resolve_sorted(&info, "bestvideo", "-res").unwrap();
+        assert_eq!(high.format_id, "a");
+        // A codec preference breaks the tie the other way.
+        let codec = resolve_sorted(&info, "bestvideo", "-res,codec:avc1").unwrap();
+        assert_eq!(codec.format_id, "b");
+        assert!(resolve_sorted(&info, "bestvideo", "nonsense").is_err());
     }
 
     #[test]
