@@ -26,8 +26,8 @@ Everything below is scored against that target.
 | Concurrent fragments | **Missing** | Single connection per file. |
 | HLS / DASH | **Missing** | Manifests are dropped, not enumerated. |
 | Cookies / auth / proxy | **Partial** | Netscape `cookies.txt`, proxy, User-Agent and Referer. No browser cookie extraction, netrc, or credentials. |
-| Post-processing | **Missing** | No remux, recode, extract-audio, embed, metadata. |
-| Playlists / channels | **Missing** | Single URL only. |
+| Post-processing | **Partial** | `-x`, remux, recode, embed thumbnail/metadata. No subtitles, chapters, SponsorBlock. |
+| Playlists / channels | **Partial** | Flat YouTube playlists, `-a` batch, `--playlist-end`. No channel/`--playlist-items`. |
 
 ## Download pipeline
 
@@ -72,9 +72,9 @@ Run on Windows against `https://www.youtube.com/watch?v=4TqZZrLD6jI`, itag `394`
 
 ## CLI surface
 
-Implemented: `-f`, `-S`, `-F`, `-J`, `-o`, `--simulate`, `-v`, `--print-extractors`, `-c`, `--no-continue`, `--part`, `--no-part`, `-R`, `-r`, `--proxy`, `--user-agent`, `--referer`, `--cookies`.
+Implemented: `-f`, `-S`, `-F`, `-J`, `-o`, `--simulate`, `-v`, `--print-extractors`, `-c`, `--no-continue`, `--part`, `--no-part`, `-R`, `-r`, `--proxy`, `--user-agent`, `--referer`, `--cookies`, `-a`, `--flat-playlist`, `--playlist-end`, `-x`, `--audio-format`, `--remux-video`, `--recode-video`, `--embed-thumbnail`, `--embed-metadata`, `-k`.
 
-Not implemented (upstream accepts them): `-N`, `--throttled-rate`, `--http-chunk-size`, `--no-overwrites`, `--force-overwrites`, `--download-sections`, `--live-from-start`, `-x`, `-k`, `--remux-video`, `--recode-video`, `--embed-*`, `--cookies-from-browser`, `--netrc`, `-a`, `--exec`, `--print`, `--archive-file`, config files.
+Not implemented (upstream accepts them): `-N`, `--throttled-rate`, `--http-chunk-size`, `--no-overwrites`, `--force-overwrites`, `--download-sections`, `--live-from-start`, `--cookies-from-browser`, `--netrc`, `--exec`, `--print`, `--archive-file`, `--playlist-items`, config files.
 
 ## Parity harness
 
