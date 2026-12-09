@@ -15,7 +15,7 @@ Everything below is scored against that target.
 
 | Area | Status | Notes |
 | --- | --- | --- |
-| Format selector | **Partial** | Core grammar, filters, merges, fallbacks. Missing `-S` sorting and multistream flags. |
+| Format selector | **Partial** | Core grammar, filters, merges, fallbacks, and `-S` sorting (res/fps/ext/codec/size/br/asr/id/proto/lang). Missing multistream flags. |
 | Site coverage | **Missing** | 3 of 941 extractors. |
 | YouTube | **Partial** | JS-free via visionOS/ANDROID clients; no nsig, PO tokens, HLS variants, live. |
 | Resumable downloads | **Same** | `.part` by default, `Range` resume, `-c`/`--no-continue`. |
@@ -25,7 +25,7 @@ Everything below is scored against that target.
 | Merge | **Same** | `ffmpeg -c copy`, container chosen from codecs. |
 | Concurrent fragments | **Missing** | Single connection per file. |
 | HLS / DASH | **Missing** | Manifests are dropped, not enumerated. |
-| Cookies / auth / proxy | **Missing** | No `--cookies`, `--netrc`, `--proxy`, `--user-agent`. |
+| Cookies / auth / proxy | **Partial** | Netscape `cookies.txt`, proxy, User-Agent and Referer. No browser cookie extraction, netrc, or credentials. |
 | Post-processing | **Missing** | No remux, recode, extract-audio, embed, metadata. |
 | Playlists / channels | **Missing** | Single URL only. |
 
@@ -72,9 +72,17 @@ Run on Windows against `https://www.youtube.com/watch?v=4TqZZrLD6jI`, itag `394`
 
 ## CLI surface
 
-Implemented: `-f`, `-F`, `-J`, `-o`, `--simulate`, `-v`, `--print-extractors`, `-c`, `--no-continue`, `--part`, `--no-part`, `-R`, `-r`.
+Implemented: `-f`, `-S`, `-F`, `-J`, `-o`, `--simulate`, `-v`, `--print-extractors`, `-c`, `--no-continue`, `--part`, `--no-part`, `-R`, `-r`, `--proxy`, `--user-agent`, `--referer`, `--cookies`.
 
-Not implemented (upstream accepts them): `-S`, `-N`, `--throttled-rate`, `--http-chunk-size`, `--no-overwrites`, `--force-overwrites`, `--download-sections`, `--live-from-start`, `-x`, `-k`, `--remux-video`, `--recode-video`, `--embed-*`, `--cookies`, `--netrc`, `--proxy`, `--user-agent`, `--referer`, `-a`, `--exec`, `--print`, `--archive-file`, config files.
+Not implemented (upstream accepts them): `-N`, `--throttled-rate`, `--http-chunk-size`, `--no-overwrites`, `--force-overwrites`, `--download-sections`, `--live-from-start`, `-x`, `-k`, `--remux-video`, `--recode-video`, `--embed-*`, `--cookies-from-browser`, `--netrc`, `-a`, `--exec`, `--print`, `--archive-file`, config files.
+
+## Parity harness
+
+``
+`python scripts/parity.py URL [URL ...]
+``
+
+Runs both tools on the same URLs and compares title, duration, format counts, direct-format coverage, and optional selector results. Hard failures are: extraction failure, title mismatch, duration off by more than 2 s, or our side exposing no formats where upstream did. Format-count and selector differences are reported but not failed, because upstream includes HLS/DRM/DRC variants this port may deliberately drop.
 
 ## Roadmap to raise parity
 

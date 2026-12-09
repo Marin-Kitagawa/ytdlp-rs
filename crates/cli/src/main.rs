@@ -6,6 +6,7 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use ytdlp_core::download::{self, DEFAULT_TEMPLATE};
+use ytdlp_core::playlist::{extract_playlist_with, is_playlist_url, read_batch_file};
 use ytdlp_core::model::human_bytes;
 use ytdlp_core::{
     extractor::extract_with, resolve, resolve_sorted, Ctx, Info, SelectError, Selection,
@@ -94,6 +95,18 @@ struct Cli {
     /// Netscape-format cookies.txt
     #[arg(long)]
     cookies: Option<PathBuf>,
+
+    /// List playlist entries without resolving each video
+    #[arg(long = "flat-playlist")]
+    flat_playlist: bool,
+
+    /// Read URLs from a file, one per line (# comments ignored)
+    #[arg(short = 'a', long = "batch-file")]
+    batch_file: Option<PathBuf>,
+
+    /// Stop after N playlist entries
+    #[arg(long = "playlist-end")]
+    playlist_end: Option<usize>,
 }
 
 fn main() -> ExitCode {
@@ -127,8 +140,96 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     } else {
         Ctx::with_net(net)
     };
-    let url = cli.url.as_deref().ok_or("a URL is required (see --help)")?;
-    let info = extract_with(&ctx, url)?;
+    let mut urls: Vec<String> = Vec::new();
+    if let Some(url) = &cli.url {
+        urls.push(url.clone());
+    }
+    if let Some(batch) = &cli.batch_file {
+        urls.extend(read_batch_file(batch)?);
+    }
+    if urls.is_empty() {
+        return Err("a URL or -a/--batch-file is required (see --help)".into());
+    }
+
+    let total = urls.len();
+    let mut failures = 0usize;
+    for (index, url) in urls.iter().enumerate() {
+        if total > 1 {
+            eprintln!("[{}/{}] {url}", index + 1, total);
+        }
+        if let Err(error) = process_url(&cli, &ctx, url) {
+            eprintln!("error: {error}");
+            failures += 1;
+        }
+    }
+    if failures > 0 {
+        return Err(format!("{failures} of {total} URL(s) failed").into());
+    }
+    Ok(())
+}
+
+fn process_url(cli: &Cli, ctx: &Ctx, url: &str) -> Result<(), Box<dyn std::error::Error>> {
+    if is_playlist_url(url) {
+        let playlist = extract_playlist_with(ctx, url, cli.playlist_end)?;
+        if cli.flat_playlist {
+            if cli.dump_json {
+                println!("{}", serde_json::to_string_pretty(&playlist)?);
+            } else {
+                println!(
+                    "{}  [{}]  {} entries",
+                    playlist.title,
+                    playlist.id,
+                    playlist.entries.len()
+                );
+                for (index, entry) in playlist.entries.iter().enumerate() {
+                    let duration = entry
+                        .duration
+                        .map(|value| format!("{value:.0}s"))
+                        .unwrap_or_else(|| "-".to_string());
+                    println!(
+                        "{:>3}  {:<12}  {:>7}  {}",
+                        index + 1,
+                        entry.id,
+                        duration,
+                        entry.title
+                    );
+                }
+            }
+            return Ok(());
+        }
+        if playlist.entries.is_empty() {
+            return Err(format!(
+                "playlist `{}` has no entries (private, empty, or unsupported shape)",
+                playlist.id
+            )
+            .into());
+        }
+        println!(
+            "{}  [{}]  {} entries",
+            playlist.title,
+            playlist.id,
+            playlist.entries.len()
+        );
+        for (index, entry) in playlist.entries.iter().enumerate() {
+            eprintln!(
+                "[{}/{}] {}",
+                index + 1,
+                playlist.entries.len(),
+                entry.title
+            );
+            process_single(cli, ctx, &entry.url)?;
+        }
+        return Ok(());
+    }
+    process_single(cli, ctx, url)
+}
+
+fn process_single(
+    cli: &Cli,
+    ctx: &Ctx,
+    url: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let info = extract_with(ctx, url)?;
 
     if cli.dump_json {
         println!("{}", info.to_json()?);
@@ -158,7 +259,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    let (out_dir, template) = destination(cli.output);
+    let (out_dir, template) = destination(cli.output.clone());
     let options = download::DownloadOptions {
         resume: cli.continue_flag || !cli.no_continue,
         part: cli.part_flag || !cli.no_part,
