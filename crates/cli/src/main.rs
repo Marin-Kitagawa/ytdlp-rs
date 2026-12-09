@@ -133,6 +133,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         part: cli.part_flag || !cli.no_part,
         retries: cli.retries,
         limit_rate: cli.limit_rate,
+        ..download::DownloadOptions::default()
     };
     let mut last_report = 0u64;
     let path = download::download_selection(

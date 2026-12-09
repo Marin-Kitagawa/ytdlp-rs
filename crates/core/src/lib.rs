@@ -8,6 +8,7 @@
 pub mod download;
 pub mod extractor;
 mod http;
+pub mod manifest;
 pub mod model;
 pub mod selector;
 
@@ -33,6 +34,8 @@ pub enum Error {
     Extractor(String),
     #[error("merge failed: {0}")]
     Merge(String),
+    #[error("manifest error: {0}")]
+    Manifest(String),
 }
 
 /// Convenience: extract and resolve with the default selector in one call.
