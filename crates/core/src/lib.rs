@@ -5,9 +5,10 @@
 //! trait — so site coverage grows one module at a time without touching the
 //! model, selector, or downloader.
 
+pub mod auth;
 pub mod download;
 pub mod extractor;
-mod http;
+pub mod http;
 pub mod model;
 pub mod selector;
 
