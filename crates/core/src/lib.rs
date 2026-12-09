@@ -9,6 +9,7 @@ pub mod download;
 pub mod extractor;
 mod http;
 pub mod model;
+pub mod postprocess;
 pub mod selector;
 
 pub use extractor::{extract, Ctx, Extractor};
