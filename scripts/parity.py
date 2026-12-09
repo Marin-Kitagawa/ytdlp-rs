@@ -57,8 +57,15 @@ def ours_selected(url: str, exe: Path, selector: str) -> str | None:
     proc = run([str(exe), "--simulate", "-f", selector, url])
     if proc.returncode != 0:
         return None
-    match = re.search(r"selected:\s*([^\s(]+)", proc.stdout)
-    return match.group(1) if match else None
+    match = re.search(r"selected:\s*(.+)", proc.stdout)
+    if not match:
+        return None
+    line = match.group(1).strip()
+    # "137 (1920x1080 · …) + 251 (opus …)" -> "137+251"
+    ids = re.findall(r"(?:^|\+)\s*([^\s(+]+)\s*\(", line)
+    if ids:
+        return "+".join(ids)
+    return line.split()[0]
 
 
 def upstream_selected(url: str, src: Path, selector: str) -> str | None:
