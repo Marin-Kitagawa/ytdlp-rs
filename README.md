@@ -70,6 +70,14 @@ One hundred and thirty-eight extractors ship: `youtube`, `direct`, `generic`, an
 
 All 135 site ports are fixture-tested. Of the 58 added in the third wave, 57 were probed live; the rest are fixture-only where the site blocks this network. Upstream has 941, so 803 remain.
 
+| Wave | Extractors | Added |
+| --- | --- | --- |
+| Initial | 32 | 29 site ports |
+| Wave 2 (2026-12) | 80 | 48 |
+| Wave 3 (2026-12) | 138 | 58 |
+
+That is 14.7% of upstream's 941 modules. Coverage is measured, not implied: every batch entry above corresponds to a registered key and fixture tests.
+
 `ytdlp --print-extractors` lists them in registry order.
 
 ## Quick start
@@ -310,7 +318,9 @@ Four workflows, one per platform, run on every push and pull request:
 | `macos.yml` | core/CLI tests, release CLI + desktop (arm64) | `ytdlp-v*-macos-arm64.tar.gz` |
 | `android.yml` | Rust `.so` for two ABIs, debug APK | `ytdlp-v*-android-debug.apk` |
 
-On a tag such as `v0.1.0`, each workflow's release job downloads its packaged artifact and publishes it to the matching GitHub Release. A shared `concurrency` group serializes the four uploads, so they add assets to one release instead of racing to create it.
+On a tag such as `v0.3.0`, each workflow's release job downloads its packaged artifact and publishes it to the matching GitHub Release. A shared `concurrency` group serializes the four uploads, so they add assets to one release instead of racing to create it.
+
+Current release: [v0.3.0](https://github.com/Marin-Kitagawa/ytdlp-rs/releases/tag/v0.3.0) — 138 extractors, 653 tests, four platform assets.
 
 To cut a release:
 
