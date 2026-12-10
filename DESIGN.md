@@ -1,57 +1,76 @@
 # DESIGN.md
 
-Mode: **Operate** (a task surface — scan, pick a format, download). Precision over expression.
-The design system comes from `ui-ux-pro-max` (medium variance, dense tool density) and is
-rendered through GPUI Kit components, not a browser.
+Mode: **Operate** — a task surface for scanning, queueing and controlling transfers.
+Direction **02 Transfer Console**: a dark instrument panel with phosphor-green readouts,
+monospace data, and physical slot metaphors.
+
+The six explored directions live in [docs/mockups](docs/mockups/index.html). 02 is the one
+implemented in GPUI Kit.
 
 ## Direction
 
-A dark, instrument-panel utility: the density of a packet inspector, the calm of a native
-macOS tool. One accent (signal green) used only for the live/actionable state. No gradients
-on surfaces, no glow except the progress line.
+A transfer console, not a media library. The window reads like equipment: a session strip,
+a status bar with LEDs, three fixed columns, and a command footer. Green is the only live
+signal; amber marks a held or stopped job; red marks a failure. No gradients, no glow, no
+rounded cards — every surface is a 1px rule on near-black.
 
 ## Tokens
 
 | Token | Value | Use |
 | --- | --- | --- |
-| `bg` | `#0B1220` | window background (deeper than card for 1 layer of depth) |
-| `surface` | `#131C2E` | panes, table body |
-| `surface_raised` | `#1B2336` | cards, selected row |
-| `border` | `#2A3548` | 1px hairlines |
-| `fg` | `#E8EEF7` | primary text |
-| `muted` | `#94A3B8` | labels, metadata |
-| `accent` | `#22C55E` | primary action, progress, ready state |
-| `warn` | `#F59E0B` | merge required, fallback used |
-| `danger` | `#EF4444` | errors |
+| `bg` | `#080B09` | window background |
+| `panel` | `#0F1411` | top bar, job cards, chrome |
+| `raise` | `#151C17` | slots, selected format row |
+| `line` | `#243028` | hairline dividers |
+| `line-2` | `#33443A` | active borders, controls |
+| `ink` | `#E7F2E6` | primary text |
+| `muted` | `#7C8F81` | labels, metadata |
+| `ph` | `#B7F171` | live state, primary action, progress |
+| `ph-dim` | `#5E7A4F` | throughput history |
+| `amber` | `#FFB454` | stopped, held, warning |
+| `red` | `#FF6B5E` | failures |
+| `track` | `#1B241D` | meter and bar troughs |
 
 ## Type
 
-- UI: **IBM Plex Sans** — 13px base, 12px labels (uppercase 0.06em tracking), 20px title.
-- Data: **FiraCode Nerd Font** — format IDs, codecs, byte counts, selector input. Tabular figures.
-- Implementation note: IBM Plex Sans is not installed on this machine, so the UI falls back to Segoe UI Variable; FiraCode Nerd Font is installed and used for data.
-- Monospace is a signal here: anything the user would type into `yt-dlp -f` is mono.
+- UI: **Segoe UI Variable Text** (falls back to the system sans) — 13px base, 12.5px job
+  titles, 15px wordmark.
+- Data: **Consolas** — rate, percent, ETA, byte counts, format IDs, event log, selector.
+  Tabular figures, uppercase micro-labels at 9.5px.
+- Monospace is a signal: anything the tool measures or the user would type is mono.
 
 ## Layout
 
-Three zones, one screen, no navigation:
+One window, four bands, no navigation:
 
-1. **Command bar** — URL field (mono) + Fetch button. The only thing above the fold on launch.
-2. **Split body** — left: format table (dense, 32px rows, selectable); right: selection summary
-   (what will merge, size estimate, output path).
-3. **Status strip** — 28px, bottom. Progress, speed, errors. Never modal.
+1. **Session strip** (30px) — mark, session id, PID, uptime, version.
+2. **Top bar** (64px) — wordmark, NET/DISK/ERR LEDs, aggregate MB/s, `LOAD JOB`.
+3. **Body** — three columns:
+   - **Left (290px)**: throughput with 30-sample history, physical slots (one per worker),
+     limit stepper, output/resume/retry facts.
+   - **Middle (fluid)**: queue header with filters (ALL / ACTIVE / DONE / ERR / CLEAR DONE),
+     then job rows: index, title + format detail, 24-segment meter, percent + ETA, rate,
+     state, stop/retry/remove/reveal.
+   - **Right (318px)**: disk usage, connection facts, event log, queue summary.
+4. **Command footer** (30px) — `queue --limit N --resume on`, `CTRL+N new`, `ESC close`.
 
-Empty state: a single line of real guidance plus a paste hint — no illustration.
+The **load sheet** is a centered 760px panel over a near-opaque scrim: URL + FETCH, media
+meta, a format matrix (pin a row), a raw selector field, and ENQUEUE.
+
+Empty state: `QUEUE EMPTY` plus one line of real guidance — no illustration.
 
 ## Rules
 
-- No emoji as icons. Icons are drawn from the kit's icon set.
-- Focus is always visible: 2px accent ring, never removed.
-- Every disabled control explains why via adjacent text, not a tooltip alone.
-- Motion: 120–180ms ease-out for state changes only; progress is linear, not animated fluff.
+- No emoji as icons. Controls use drawn glyphs or plain text.
+- Every destructive or stopping action is reversible: stop keeps `.part`, retry resumes,
+  remove is only offered for inactive jobs.
+- Focus is always visible; nothing is removed on hover.
+- Motion: none beyond the 250ms data tick; bars and meters step, they do not tween.
 - Contrast: body text and every interactive label ≥ 4.5:1 on its own surface.
+- Numbers are honest: rate and ETA are computed from observed bytes, never faked.
 
 ## Mobile (Android, Material 3)
 
-Same tokens, adapted: 16px margins, 48px touch targets, bottom sheet for format selection,
-sticky "Download" action. The URL field pins to the top with a paste affordance. Progress
-lives in a notification, not a blocking sheet — background downloads must survive app exit.
+The Android app keeps its own Material 3 theme and is not yet restyled to this console.
+It uses 16px margins, 48px touch targets, a bottom sheet for format selection, and a sticky
+download action; progress should live in a notification once JNI progress is wired.

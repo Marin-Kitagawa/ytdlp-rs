@@ -9,12 +9,13 @@
 //! and re-render. No callbacks cross threads.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use crate::download::{self, DownloadOptions};
 use crate::model::Info;
 use crate::selector::Selection;
+use crate::Error;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JobState {
@@ -22,6 +23,7 @@ pub enum JobState {
     Running,
     Done(PathBuf),
     Failed(String),
+    Canceled,
 }
 
 impl JobState {
@@ -35,6 +37,7 @@ impl JobState {
             JobState::Running => "downloading",
             JobState::Done(_) => "done",
             JobState::Failed(_) => "failed",
+            JobState::Canceled => "stopped",
         }
     }
 }
@@ -65,6 +68,8 @@ struct Job {
     out_dir: PathBuf,
     template: String,
     options: DownloadOptions,
+    cancel: Arc<AtomicBool>,
+    epoch: u64,
 }
 
 struct Shared {
@@ -135,10 +140,12 @@ impl DownloadQueue {
                 out_dir,
                 template,
                 options,
+                cancel: Arc::new(AtomicBool::new(false)),
+                epoch: 0,
             });
         }
         let shared = Arc::clone(&self.shared);
-        std::thread::spawn(move || run_job(shared, id));
+        std::thread::spawn(move || run_job(shared, id, 0));
         id
     }
 
@@ -178,6 +185,63 @@ impl DownloadQueue {
             guard.jobs.retain(|job| job.snapshot.state.is_active());
         }
     }
+
+    /// Stop a job. Queued jobs stop immediately; running jobs stop at the next
+    /// chunk boundary and keep their `.part` file for a later retry.
+    pub fn cancel(&self, id: u64) -> bool {
+        let mut found = false;
+        if let Ok(mut guard) = self.shared.0.lock() {
+            if let Some(job) = guard.jobs.iter_mut().find(|job| job.snapshot.id == id) {
+                job.cancel.store(true, Ordering::Relaxed);
+                if job.snapshot.state == JobState::Queued {
+                    job.snapshot.state = JobState::Canceled;
+                }
+                found = true;
+            }
+        }
+        found
+    }
+
+    /// Requeue a failed or stopped job. It resumes from its `.part` file.
+    pub fn retry(&self, id: u64) -> bool {
+        let mut spawn = false;
+        let mut epoch = 0;
+        if let Ok(mut guard) = self.shared.0.lock() {
+            if let Some(index) = guard.jobs.iter().position(|job| job.snapshot.id == id) {
+                let retryable = matches!(
+                    guard.jobs[index].snapshot.state,
+                    JobState::Failed(_) | JobState::Canceled
+                );
+                if retryable {
+                    guard.jobs[index].cancel = Arc::new(AtomicBool::new(false));
+                    guard.jobs[index].epoch += 1;
+                    guard.jobs[index].snapshot.state = JobState::Queued;
+                    guard.jobs[index].snapshot.total = guard.jobs[index].selection.total_bytes();
+                    epoch = guard.jobs[index].epoch;
+                    spawn = true;
+                }
+            }
+        }
+        if spawn {
+            let shared = Arc::clone(&self.shared);
+            std::thread::spawn(move || run_job(shared, id, epoch));
+        }
+        spawn
+    }
+
+    /// Remove a job that is not active.
+    pub fn remove(&self, id: u64) -> bool {
+        if let Ok(mut guard) = self.shared.0.lock() {
+            if let Some(index) = guard.jobs.iter().position(|job| job.snapshot.id == id) {
+                if guard.jobs[index].snapshot.state.is_active() {
+                    return false;
+                }
+                guard.jobs.remove(index);
+                return true;
+            }
+        }
+        false
+    }
 }
 
 impl Default for DownloadQueue {
@@ -186,7 +250,7 @@ impl Default for DownloadQueue {
     }
 }
 
-fn run_job(shared: Arc<(Mutex<Shared>, Condvar)>, id: u64) {
+fn run_job(shared: Arc<(Mutex<Shared>, Condvar)>, id: u64, epoch: u64) {
     let (lock, cvar) = &*shared;
     let mut guard = match lock.lock() {
         Ok(guard) => guard,
@@ -205,8 +269,14 @@ fn run_job(shared: Arc<(Mutex<Shared>, Condvar)>, id: u64) {
         cvar.notify_all();
         return;
     };
+    // A canceled job, or one whose retry already spawned a newer runner.
+    if guard.jobs[index].epoch != epoch || guard.jobs[index].snapshot.state != JobState::Queued {
+        guard.active = guard.active.saturating_sub(1);
+        cvar.notify_all();
+        return;
+    }
     guard.jobs[index].snapshot.state = JobState::Running;
-    let (info, selection, out_dir, template, options) = {
+    let (info, selection, out_dir, template, mut options, cancel) = {
         let job = &guard.jobs[index];
         (
             job.info.clone(),
@@ -214,8 +284,10 @@ fn run_job(shared: Arc<(Mutex<Shared>, Condvar)>, id: u64) {
             job.out_dir.clone(),
             job.template.clone(),
             job.options.clone(),
+            job.cancel.clone(),
         )
     };
+    options.cancel = Some(cancel);
     drop(guard);
 
     let progress_shared = Arc::clone(&shared);
@@ -247,6 +319,7 @@ fn run_job(shared: Arc<(Mutex<Shared>, Condvar)>, id: u64) {
                 job.snapshot.done = job.snapshot.total.unwrap_or(job.snapshot.done);
                 job.snapshot.state = JobState::Done(path);
             }
+            Err(Error::Canceled) => job.snapshot.state = JobState::Canceled,
             Err(error) => job.snapshot.state = JobState::Failed(error.to_string()),
         }
     }
@@ -423,5 +496,230 @@ mod tests {
         assert_eq!(queue.max_parallel(), 1);
         queue.set_max_parallel(0);
         assert_eq!(queue.max_parallel(), 1);
+    }
+
+    fn wait_for(
+        queue: &DownloadQueue,
+        id: u64,
+        wanted: impl Fn(&JobState) -> bool,
+        timeout: Duration,
+    ) -> JobState {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let snapshots = queue.snapshot();
+            if let Some(job) = snapshots.iter().find(|job| job.id == id) {
+                if wanted(&job.state) {
+                    return job.state.clone();
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for job {id}: {snapshots:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn serve_one(listener: &TcpListener, body: &[u8], hold: Duration, trickle: bool) {
+        let (mut socket, _) = listener.accept().expect("accept");
+        let mut buffer = [0u8; 2048];
+        let _ = socket.read(&mut buffer);
+        let header = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        socket.write_all(header.as_bytes()).expect("header");
+        if trickle {
+            let split = body.len().min(4096);
+            socket.write_all(&body[..split]).expect("first chunk");
+            socket.flush().ok();
+            std::thread::sleep(hold);
+            let _ = socket.write_all(&body[split..]);
+        } else {
+            std::thread::sleep(hold);
+            socket.write_all(body).expect("body");
+        }
+    }
+
+    #[test]
+    fn cancel_stops_a_running_job_and_retry_finishes_it() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("addr");
+        let body = vec![b'x'; 64 * 1024];
+        let server_body = body.clone();
+        let server = std::thread::spawn(move || {
+            // The first request trickles, so the job is mid-stream when stopped.
+            serve_one(&listener, &server_body, Duration::from_millis(400), true);
+            // The retry ignores Range and sends the whole body again.
+            serve_one(&listener, &server_body, Duration::ZERO, false);
+        });
+
+        let dir = std::env::temp_dir().join(format!("ytdlp-rs-queue-stop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+
+        let queue = DownloadQueue::new(1);
+        let (info, format) = job_info("s", format!("http://{address}/s"));
+        let id = queue.enqueue(
+            info,
+            selection_for(format),
+            dir.clone(),
+            "%(id)s.%(ext)s".into(),
+            DownloadOptions::default(),
+        );
+
+        wait_for(
+            &queue,
+            id,
+            |state| matches!(state, JobState::Running),
+            Duration::from_secs(10),
+        );
+        // Wait until at least one chunk has landed, so the stop is a real one.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let done = queue.snapshot()[0].done;
+            if done > 0 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "no progress before cancel");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        assert!(queue.cancel(id));
+        let stopped = wait_for(
+            &queue,
+            id,
+            |state| matches!(state, JobState::Canceled),
+            Duration::from_secs(10),
+        );
+        assert_eq!(stopped, JobState::Canceled);
+
+        let part = dir.join("s.bin.part");
+        let kept = std::fs::metadata(&part)
+            .expect("the .part file survives a stop")
+            .len();
+        assert!(kept > 0, "a stopped job keeps its partial bytes");
+
+        assert!(queue.retry(id));
+        wait_for(
+            &queue,
+            id,
+            |state| matches!(state, JobState::Done(_)),
+            Duration::from_secs(10),
+        );
+        assert_eq!(std::fs::read(dir.join("s.bin")).unwrap(), body);
+        assert!(!part.exists(), "the .part file is renamed on success");
+
+        server.join().expect("server");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn queued_job_stops_before_its_slot_opens() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("addr");
+        let server = std::thread::spawn(move || {
+            serve_one(&listener, b"payload", Duration::from_millis(300), false);
+            serve_one(&listener, b"payload", Duration::ZERO, false);
+        });
+
+        let dir = std::env::temp_dir().join(format!("ytdlp-rs-queue-wait-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+
+        let queue = DownloadQueue::new(1);
+        let (info, format) = job_info("e", format!("http://{address}/e"));
+        let first = queue.enqueue(
+            info,
+            selection_for(format),
+            dir.clone(),
+            "%(id)s.%(ext)s".into(),
+            DownloadOptions::default(),
+        );
+        wait_for(
+            &queue,
+            first,
+            |state| matches!(state, JobState::Running),
+            Duration::from_secs(10),
+        );
+
+        let (info, format) = job_info("f", format!("http://{address}/f"));
+        let second = queue.enqueue(
+            info,
+            selection_for(format),
+            dir.clone(),
+            "%(id)s.%(ext)s".into(),
+            DownloadOptions::default(),
+        );
+        assert!(queue.cancel(second), "a queued job stops at once");
+
+        wait_for(
+            &queue,
+            first,
+            |state| matches!(state, JobState::Done(_)),
+            Duration::from_secs(10),
+        );
+        let state = wait_for(
+            &queue,
+            second,
+            |state| matches!(state, JobState::Canceled),
+            Duration::from_secs(10),
+        );
+        assert_eq!(state, JobState::Canceled);
+        assert!(
+            !dir.join("f.bin").exists(),
+            "a stopped queued job never writes"
+        );
+
+        assert!(queue.retry(second));
+        wait_for(
+            &queue,
+            second,
+            |state| matches!(state, JobState::Done(_)),
+            Duration::from_secs(10),
+        );
+        assert_eq!(std::fs::read(dir.join("f.bin")).unwrap(), b"payload");
+
+        server.join().expect("server");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remove_only_accepts_inactive_jobs() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("addr");
+        let server = std::thread::spawn(move || {
+            serve_one(&listener, b"payload", Duration::from_millis(200), false);
+        });
+
+        let dir = std::env::temp_dir().join(format!("ytdlp-rs-queue-rm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+
+        let queue = DownloadQueue::new(1);
+        let (info, format) = job_info("g", format!("http://{address}/g"));
+        let id = queue.enqueue(
+            info,
+            selection_for(format),
+            dir.clone(),
+            "%(id)s.%(ext)s".into(),
+            DownloadOptions::default(),
+        );
+        assert!(!queue.remove(id), "an active job cannot be removed");
+        assert!(!queue.retry(id), "a running job cannot be retried");
+
+        wait_for(
+            &queue,
+            id,
+            |state| matches!(state, JobState::Done(_)),
+            Duration::from_secs(10),
+        );
+        assert!(queue.remove(id));
+        assert!(queue.snapshot().is_empty());
+        assert!(!queue.remove(id), "removing twice is a no-op");
+        assert!(!queue.cancel(9999), "unknown ids are rejected");
+
+        server.join().expect("server");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -68,7 +68,7 @@ Run on Windows against `https://www.youtube.com/watch?v=4TqZZrLD6jI`, itag `394`
 | `--no-part` | wrote the target file directly; **0** `.part` files |
 | Local HTTP server test | asserts a real `Range: bytes=50000-` request and byte-identical output |
 
-`cargo test --workspace`: 197 tests (194 core, 3 CLI).
+`cargo test --workspace`: 200 tests (197 core, 3 CLI).
 
 ## CLI surface
 

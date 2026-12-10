@@ -9,7 +9,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
@@ -31,6 +31,8 @@ pub struct DownloadOptions {
     pub retries: u32,
     /// Bytes per second cap, `None` for unlimited.
     pub limit_rate: Option<u64>,
+    /// Cooperative cancellation, set by the queue when a job is stopped.
+    pub cancel: Option<Arc<AtomicBool>>,
     /// Parallel fragment downloads for HLS/DASH manifests (yt-dlp default 1).
     pub concurrent_fragments: usize,
     /// Retries per manifest fragment, on top of connection-level retries
@@ -45,6 +47,7 @@ impl Default for DownloadOptions {
             part: true,
             retries: 10,
             limit_rate: None,
+            cancel: None,
             concurrent_fragments: 1,
             fragment_retries: 10,
         }
@@ -177,6 +180,9 @@ pub fn download_to(
             format.format_id
         )));
     }
+    if is_canceled(options) {
+        return Err(Error::Canceled);
+    }
 
     if is_manifest_format(format) {
         return download_manifest(format, path, options, on_progress);
@@ -306,6 +312,14 @@ fn download_plain(
     Ok(written)
 }
 
+fn is_canceled(options: &DownloadOptions) -> bool {
+    options
+        .cancel
+        .as_ref()
+        .map(|flag| flag.load(Ordering::Relaxed))
+        .unwrap_or(false)
+}
+
 fn stream_body(
     file: &mut File,
     mut reader: impl Read,
@@ -323,6 +337,9 @@ fn stream_body(
         on_progress(start, total);
     }
     loop {
+        if is_canceled(options) {
+            return Err(Error::Canceled);
+        }
         let read = reader.read(&mut buffer)?;
         if read == 0 {
             break;
@@ -360,6 +377,9 @@ fn download_ranged(
     let mut run_bytes: u64 = 0;
 
     loop {
+        if is_canceled(options) {
+            return Err(Error::Canceled);
+        }
         let end = position.saturating_add(chunk - 1);
         let response = with_retries(options.retries, || {
             agent
@@ -394,6 +414,9 @@ fn download_ranged(
         let mut reader = response.into_reader();
         let mut written: u64 = 0;
         loop {
+            if is_canceled(options) {
+                return Err(Error::Canceled);
+            }
             let read = reader.read(&mut buffer)?;
             if read == 0 {
                 break;
@@ -739,6 +762,9 @@ pub fn download_manifest(
     options: &DownloadOptions,
     on_progress: &mut dyn FnMut(u64, Option<u64>),
 ) -> Result<u64, Error> {
+    if is_canceled(options) {
+        return Err(Error::Canceled);
+    }
     let agent = http::agent();
     let segments = resolve_manifest(&agent, format, options)?;
     let frags: Vec<Frag> = segments.into_iter().map(Frag::from_segment).collect();
@@ -917,6 +943,9 @@ where
         temps.push(temp);
     }
 
+    if is_canceled(options) {
+        return Err(Error::Canceled);
+    }
     match merge_ffmpeg(&temps, &final_path) {
         Ok(()) => {
             for temp in &temps {

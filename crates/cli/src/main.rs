@@ -222,6 +222,7 @@ fn download_options(cli: &Cli) -> download::DownloadOptions {
         limit_rate: cli.limit_rate,
         concurrent_fragments: cli.concurrent_fragments,
         fragment_retries: cli.fragment_retries,
+        cancel: None,
     }
 }
 
@@ -409,6 +410,7 @@ fn process_single(cli: &Cli, ctx: &Ctx, url: &str) -> Result<(), Box<dyn std::er
         limit_rate: cli.limit_rate,
         concurrent_fragments: cli.concurrent_fragments,
         fragment_retries: cli.fragment_retries,
+        cancel: None,
     };
     let mut last_report = 0u64;
     let path = download::download_selection(

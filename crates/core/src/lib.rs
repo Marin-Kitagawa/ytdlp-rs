@@ -36,6 +36,8 @@ pub enum Error {
     NoMedia(String),
     #[error("extractor error: {0}")]
     Extractor(String),
+    #[error("download canceled")]
+    Canceled,
     #[error("merge failed: {0}")]
     Merge(String),
     #[error("manifest error: {0}")]

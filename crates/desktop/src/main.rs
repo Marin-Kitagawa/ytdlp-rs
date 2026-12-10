@@ -1,19 +1,19 @@
-//! GPUI Kit desktop surface: a download manager.
+//! GPUI Kit desktop surface: the Transfer Console.
 //!
-//! One queue, a bounded number of parallel jobs, per-job resume through the
-//! core's `.part` handling. Adding a link opens a modal: fetch formats, pin one
-//! (or type a selector), then enqueue.
+//! A queue with a bounded number of parallel slots. Adding a link opens a
+//! sheet: fetch formats, pin one (or type a selector), enqueue. Every job
+//! resumes from its `.part` file, can be stopped, retried or removed, and the
+//! console shows live per-job rate, aggregate throughput and an event log.
 
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::progress::Progress;
 use gpui_kit::component::theme::{Theme, ThemeMode};
-use gpui_kit::component::*;
-use gpui_kit::prelude::{FluentBuilder as _, StatefulInteractiveElement as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::prelude::StatefulInteractiveElement as _;
 use gpui_kit::*;
 
 use ytdlp_core::download::{DownloadOptions, DEFAULT_TEMPLATE};
@@ -21,17 +21,50 @@ use ytdlp_core::model::human_bytes;
 use ytdlp_core::queue::{DownloadQueue, JobSnapshot, JobState};
 use ytdlp_core::{resolve, Format, Info, Selection, DEFAULT_SELECTOR};
 
-const BG: u32 = 0x0B1220;
-const SURFACE: u32 = 0x0F1728;
-const RAISED: u32 = 0x1B2336;
-const BORDER: u32 = 0x2A3548;
-const FG: u32 = 0xE8EEF7;
-const MUTED: u32 = 0x94A3B8;
-const ACCENT: u32 = 0x22C55E;
-const DANGER: u32 = 0xEF4444;
+const BG: u32 = 0x080B09;
+const PANEL: u32 = 0x0F1411;
+const RAISE: u32 = 0x151C17;
+const LINE: u32 = 0x243028;
+const LINE2: u32 = 0x33443A;
+const INK: u32 = 0xE7F2E6;
+const MUTED: u32 = 0x7C8F81;
+const PH: u32 = 0xB7F171;
+const PH_DIM: u32 = 0x5E7A4F;
+const AMBER: u32 = 0xFFB454;
+const RED: u32 = 0xFF6B5E;
+const TRACK: u32 = 0x1B241D;
+const DARK_INK: u32 = 0x0B120C;
 
-const UI_FONT: &str = "Segoe UI Variable Text";
-const MONO_FONT: &str = "FiraCode Nerd Font";
+const SANS: &str = "Segoe UI Variable Text";
+const MONO: &str = "Consolas";
+
+const HISTORY: usize = 30;
+const METER_SEGMENTS: usize = 24;
+const LOG_LINES: usize = 8;
+
+actions!(console, [NewJob, CloseSheet]);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Filter {
+    All,
+    Active,
+    Done,
+    Failed,
+}
+
+#[derive(Clone, Copy)]
+enum EventKind {
+    Info,
+    Good,
+    Warn,
+    Error,
+}
+
+struct EventLine {
+    at: u64,
+    kind: EventKind,
+    text: String,
+}
 
 struct App {
     url: Entity<InputState>,
@@ -44,8 +77,16 @@ struct App {
     busy: bool,
     modal_open: bool,
     ticker: bool,
+    idle_ticks: u32,
+    filter: Filter,
     queue: Arc<DownloadQueue>,
     output_dir: PathBuf,
+    started: Instant,
+    samples: HashMap<u64, (u64, Instant)>,
+    speeds: HashMap<u64, f64>,
+    seen: HashMap<u64, String>,
+    history: VecDeque<f64>,
+    events: VecDeque<EventLine>,
     _subs: Vec<Subscription>,
 }
 
@@ -63,22 +104,155 @@ fn codecs_label(format: &Format) -> String {
     format.codecs_label()
 }
 
+fn rate_value(bytes_per_second: f64) -> String {
+    let mb = (bytes_per_second / 1_000_000.0).max(0.0);
+    if mb >= 1.0 {
+        format!("{mb:.1}")
+    } else {
+        format!("{mb:.2}")
+    }
+}
+
+fn rate_label(bytes_per_second: f64) -> String {
+    if bytes_per_second >= 1_000_000.0 {
+        format!("{:.1} MB/s", bytes_per_second / 1_000_000.0)
+    } else if bytes_per_second >= 1_000.0 {
+        format!("{:.0} KB/s", bytes_per_second / 1_000.0)
+    } else if bytes_per_second > 0.0 {
+        format!("{:.0} B/s", bytes_per_second)
+    } else {
+        "—".to_string()
+    }
+}
+
+fn eta_label(remaining: u64, bytes_per_second: f64) -> Option<String> {
+    if bytes_per_second < 1.0 {
+        return None;
+    }
+    let secs = (remaining as f64 / bytes_per_second).round() as u64;
+    Some(if secs >= 3600 {
+        format!("{}h{:02}m", secs / 3600, (secs % 3600) / 60)
+    } else if secs >= 60 {
+        format!("{}m{:02}s", secs / 60, secs % 60)
+    } else {
+        format!("{secs}s")
+    })
+}
+
+fn clock(secs: u64) -> String {
+    format!(
+        "{:02}:{:02}:{:02}",
+        secs / 3600,
+        (secs % 3600) / 60,
+        secs % 60
+    )
+}
+
+fn short_error(error: &str) -> String {
+    let flat = error.replace('\n', " ");
+    if flat.chars().count() > 46 {
+        format!("{}…", flat.chars().take(45).collect::<String>())
+    } else {
+        flat
+    }
+}
+
+fn state_key(state: &JobState) -> String {
+    match state {
+        JobState::Queued => "queued".to_string(),
+        JobState::Running => "running".to_string(),
+        JobState::Done(path) => format!("done:{}", path.display()),
+        JobState::Failed(error) => format!("failed:{error}"),
+        JobState::Canceled => "canceled".to_string(),
+    }
+}
+
+fn state_tone(state: &JobState) -> (u32, &'static str) {
+    match state {
+        JobState::Queued => (MUTED, "WAIT"),
+        JobState::Running => (PH, "RUN"),
+        JobState::Done(_) => (PH, "OK"),
+        JobState::Failed(_) => (RED, "ERR"),
+        JobState::Canceled => (AMBER, "STOP"),
+    }
+}
+
+/// Enter in the URL field fetches, matching the FETCH button.
+fn on_url_event(
+    this: &mut App,
+    _: &Entity<InputState>,
+    event: &InputEvent,
+    window: &mut Window,
+    cx: &mut Context<App>,
+) {
+    if matches!(event, InputEvent::PressEnter { .. }) && this.modal_open && !this.busy {
+        this.fetch(window, cx);
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn disk_space(path: &Path) -> Option<(u64, u64)> {
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetDiskFreeSpaceExW(
+            directory: *const u16,
+            free_to_caller: *mut u64,
+            total: *mut u64,
+            total_free: *mut u64,
+        ) -> i32;
+    }
+
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut free_to_caller = 0u64;
+    let mut total = 0u64;
+    let mut total_free = 0u64;
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut free_to_caller,
+            &mut total,
+            &mut total_free,
+        )
+    };
+    (ok != 0).then_some((total_free, total))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn disk_space(_path: &Path) -> Option<(u64, u64)> {
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn reveal(path: &Path) {
+    let _ = std::process::Command::new("explorer")
+        .arg(format!("/select,{}", path.display()))
+        .spawn();
+}
+
+#[cfg(not(target_os = "windows"))]
+fn reveal(_path: &Path) {}
+
 impl App {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let url = cx
             .new(|cx| InputState::new(window, cx).placeholder("Paste a video, audio, or page URL"));
         let selector = cx.new(|cx| InputState::new(window, cx).placeholder(DEFAULT_SELECTOR));
 
-        let subs = vec![cx.subscribe_in(&selector, window, {
-            move |this: &mut Self, _, event: &InputEvent, _window, cx| {
-                if matches!(event, InputEvent::Change) {
-                    // Typing a selector overrides a pinned row.
-                    this.pinned = None;
-                    this.recompute(cx);
-                    cx.notify();
+        let subs = vec![
+            cx.subscribe_in(&selector, window, {
+                move |this: &mut Self, _, event: &InputEvent, _window, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        // Typing a selector overrides a pinned row.
+                        this.pinned = None;
+                        this.recompute(cx);
+                        cx.notify();
+                    }
                 }
-            }
-        })];
+            }),
+            cx.subscribe_in(&url, window, on_url_event),
+        ];
 
         let initial_url = std::env::var("YTDLP_RS_URL")
             .ok()
@@ -96,22 +270,86 @@ impl App {
             busy: false,
             modal_open: false,
             ticker: false,
+            idle_ticks: 0,
+            filter: Filter::All,
             queue: Arc::new(DownloadQueue::new(2)),
             output_dir: downloads_dir(),
+            started: Instant::now(),
+            samples: HashMap::new(),
+            speeds: HashMap::new(),
+            seen: HashMap::new(),
+            history: VecDeque::new(),
+            events: VecDeque::new(),
             _subs: subs,
         };
 
         if let Some(value) = initial_url {
             app.modal_open = true;
-            app.url = cx.new(|cx| {
+            let url = cx.new(|cx| {
                 InputState::new(window, cx)
                     .placeholder("Paste a video, audio, or page URL")
                     .default_value(value.clone())
             });
+            app._subs.push(cx.subscribe_in(&url, window, on_url_event));
+            app.url = url;
             app.fetch(window, cx);
+        } else {
+            // `ytdlp-desktop <url>...` queues each URL with the default selector.
+            let urls: Vec<String> = std::env::args()
+                .skip(1)
+                .filter(|arg| !arg.starts_with('-'))
+                .collect();
+            if !urls.is_empty() {
+                app.autoload(urls, cx);
+            }
         }
 
         app
+    }
+
+    fn autoload(&mut self, urls: Vec<String>, cx: &mut Context<Self>) {
+        for url in urls {
+            cx.spawn(async move |this, cx| {
+                let source = url.clone();
+                let result = cx
+                    .background_spawn(async move { ytdlp_core::extract(&source) })
+                    .await;
+                if let Some(this) = this.upgrade() {
+                    let _ = this.update(cx, |this, cx| {
+                        match result {
+                            Ok(info) => match resolve(&info, DEFAULT_SELECTOR) {
+                                Ok(selection) => {
+                                    let title = info.title.clone();
+                                    let id = this.queue.enqueue(
+                                        info,
+                                        selection,
+                                        this.output_dir.clone(),
+                                        DEFAULT_TEMPLATE.to_string(),
+                                        DownloadOptions::default(),
+                                    );
+                                    this.seen.insert(id, "queued".to_string());
+                                    this.push_event(
+                                        EventKind::Good,
+                                        format!("job {id:02} loaded · {title}"),
+                                    );
+                                    this.start_ticker(cx);
+                                }
+                                Err(error) => this.push_event(
+                                    EventKind::Error,
+                                    format!("{url} · {}", short_error(&error.to_string())),
+                                ),
+                            },
+                            Err(error) => this.push_event(
+                                EventKind::Error,
+                                format!("{url} · {}", short_error(&error.to_string())),
+                            ),
+                        }
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+        }
     }
 
     fn selector_text(&self, cx: &Context<Self>) -> String {
@@ -155,6 +393,8 @@ impl App {
         self.busy = false;
         self.url = cx
             .new(|cx| InputState::new(window, cx).placeholder("Paste a video, audio, or page URL"));
+        let sub = cx.subscribe_in(&self.url, window, on_url_event);
+        self._subs.push(sub);
         let handle = self.url.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
         cx.notify();
@@ -212,13 +452,16 @@ impl App {
             cx.notify();
             return;
         };
-        self.queue.enqueue(
+        let title = info.title.clone();
+        let id = self.queue.enqueue(
             info,
             selection,
             self.output_dir.clone(),
             DEFAULT_TEMPLATE.to_string(),
             DownloadOptions::default(),
         );
+        self.seen.insert(id, "queued".to_string());
+        self.push_event(EventKind::Good, format!("job {id:02} loaded · {title}"));
         self.modal_open = false;
         self.info = None;
         self.formats.clear();
@@ -229,23 +472,106 @@ impl App {
         cx.notify();
     }
 
+    fn push_event(&mut self, kind: EventKind, text: String) {
+        self.events.push_front(EventLine {
+            at: self.started.elapsed().as_secs(),
+            kind,
+            text,
+        });
+        self.events.truncate(40);
+    }
+
+    fn tick(&mut self) {
+        let snapshots = self.queue.snapshot();
+        let now = Instant::now();
+        let mut live: HashSet<u64> = HashSet::new();
+        let mut aggregate = 0.0f64;
+
+        for (index, job) in snapshots.iter().enumerate() {
+            live.insert(job.id);
+            let running = matches!(job.state, JobState::Running);
+            let speed = if running {
+                match self.samples.get(&job.id).copied() {
+                    Some((bytes, at)) if now > at => {
+                        let seconds = now.duration_since(at).as_secs_f64();
+                        let delta = job.done.saturating_sub(bytes) as f64;
+                        if seconds > 0.0 {
+                            delta / seconds
+                        } else {
+                            0.0
+                        }
+                    }
+                    _ => 0.0,
+                }
+            } else {
+                0.0
+            };
+            self.samples.insert(job.id, (job.done, now));
+            self.speeds.insert(job.id, speed);
+            aggregate += speed;
+
+            let key = state_key(&job.state);
+            if self.seen.get(&job.id) != Some(&key) {
+                self.seen.insert(job.id, key);
+                let number = index + 1;
+                match &job.state {
+                    JobState::Queued => {
+                        self.push_event(EventKind::Info, format!("job {number:02} queued"))
+                    }
+                    JobState::Running => self.push_event(
+                        EventKind::Good,
+                        format!("job {number:02} started · {}", job.title),
+                    ),
+                    JobState::Done(_) => {
+                        self.push_event(EventKind::Good, format!("job {number:02} complete"))
+                    }
+                    JobState::Failed(error) => self.push_event(
+                        EventKind::Error,
+                        format!("job {number:02} {}", short_error(error)),
+                    ),
+                    JobState::Canceled => {
+                        self.push_event(EventKind::Warn, format!("job {number:02} stopped"))
+                    }
+                }
+            }
+        }
+
+        self.samples.retain(|id, _| live.contains(id));
+        self.speeds.retain(|id, _| live.contains(id));
+        self.seen.retain(|id, _| live.contains(id));
+
+        self.history.push_back(aggregate);
+        while self.history.len() > HISTORY {
+            self.history.pop_front();
+        }
+    }
+
     fn start_ticker(&mut self, cx: &mut Context<Self>) {
         if self.ticker {
             return;
         }
         self.ticker = true;
+        self.idle_ticks = 0;
         cx.spawn(async move |this, cx| loop {
             cx.background_executor()
-                .timer(Duration::from_millis(200))
+                .timer(Duration::from_millis(250))
                 .await;
             let Some(this) = this.upgrade() else { break };
             let keep_going = this.update(cx, |this, cx| {
+                this.tick();
                 cx.notify();
-                let active = this.queue.has_active();
-                if !active {
-                    this.ticker = false;
+                if this.queue.has_active() {
+                    this.idle_ticks = 0;
+                    true
+                } else {
+                    this.idle_ticks += 1;
+                    if this.idle_ticks >= 6 {
+                        this.ticker = false;
+                        false
+                    } else {
+                        true
+                    }
                 }
-                active
             });
             if !keep_going {
                 break;
@@ -263,6 +589,44 @@ impl App {
 
     fn clear_finished(&mut self, cx: &mut Context<Self>) {
         self.queue.clear_finished();
+        let live: HashSet<u64> = self
+            .queue
+            .snapshot()
+            .into_iter()
+            .map(|job| job.id)
+            .collect();
+        self.samples.retain(|id, _| live.contains(id));
+        self.speeds.retain(|id, _| live.contains(id));
+        self.seen.retain(|id, _| live.contains(id));
+        cx.notify();
+    }
+
+    fn stop_job(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.queue.cancel(id);
+        self.start_ticker(cx);
+        cx.notify();
+    }
+
+    fn retry_job(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.queue.retry(id) {
+            self.seen.insert(id, "queued".to_string());
+            self.push_event(EventKind::Info, format!("job {id:02} retried"));
+            self.start_ticker(cx);
+        }
+        cx.notify();
+    }
+
+    fn remove_job(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.queue.remove(id) {
+            self.samples.remove(&id);
+            self.speeds.remove(&id);
+            self.seen.remove(&id);
+        }
+        cx.notify();
+    }
+
+    fn set_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
+        self.filter = filter;
         cx.notify();
     }
 }
@@ -281,181 +645,558 @@ impl Render for App {
             .flex()
             .flex_col()
             .bg(rgb(BG))
-            .text_color(rgb(FG))
-            .font_family(UI_FONT)
+            .text_color(rgb(INK))
+            .font_family(SANS)
             .text_size(px(13.))
-            .child(self.header(&snapshots))
-            .child(self.toolbar(cx))
-            .child(self.queue_panel(&snapshots))
-            .child(self.status_bar(&snapshots))
+            .child(self.chrome())
+            .child(self.top_bar(&snapshots, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(self.left_col(&snapshots, cx))
+                    .child(self.queue_col(&snapshots, cx))
+                    .child(self.right_col(&snapshots)),
+            )
+            .child(self.footer())
             .when_some(modal, |this, modal| this.child(modal))
+            .on_action(cx.listener(|this, _: &NewJob, window, cx| this.open_modal(window, cx)))
+            .on_action(cx.listener(|this, _: &CloseSheet, _window, cx| {
+                if this.modal_open {
+                    this.close_modal(cx);
+                }
+            }))
     }
 }
 
 impl App {
-    fn header(&self, snapshots: &[JobSnapshot]) -> impl IntoElement {
-        let active = snapshots.iter().filter(|job| job.state.is_active()).count();
-        let (label, color) = if active > 0 {
-            (format!("{active} active"), ACCENT)
-        } else if snapshots.is_empty() {
-            ("idle".to_string(), MUTED)
-        } else {
-            ("queue idle".to_string(), MUTED)
-        };
-
+    fn chrome(&self) -> impl IntoElement {
+        let elapsed = clock(self.started.elapsed().as_secs());
         div()
-            .h(px(54.))
-            .px_4()
-            .flex()
-            .items_center()
-            .justify_between()
-            .border_b_1()
-            .border_color(rgb(BORDER))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .font_family(MONO_FONT)
-                            .text_size(px(16.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("ytdlp"),
-                    )
-                    .child(
-                        div()
-                            .font_family(MONO_FONT)
-                            .text_size(px(16.))
-                            .text_color(rgb(ACCENT))
-                            .child("rs"),
-                    )
-                    .child(
-                        div()
-                            .ml_3()
-                            .text_size(px(12.))
-                            .text_color(rgb(MUTED))
-                            .child("download manager"),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().size(px(6.)).rounded_full().bg(rgb(color)))
-                    .child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(label)),
-            )
-    }
-
-    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let parallel = self.queue.max_parallel();
-        div()
-            .px_4()
-            .py_3()
+            .h(px(30.))
+            .px(px(14.))
             .flex()
             .items_center()
             .gap_3()
-            .bg(rgb(SURFACE))
+            .bg(rgb(PANEL))
             .border_b_1()
-            .border_color(rgb(BORDER))
-            .child(
-                Button::new("add-download")
-                    .label("Add download")
-                    .success()
-                    .bg(rgb(ACCENT))
-                    .text_color(rgb(BG))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_modal(window, cx))),
-            )
-            .child(div().flex_1())
+            .border_color(rgb(LINE))
+            .font_family(MONO)
+            .text_size(px(10.))
+            .text_color(rgb(MUTED))
+            .child(div().size(px(9.)).border_1().border_color(rgb(LINE2)))
+            .child(div().text_color(rgb(INK)).child("YTDLP / TRANSFER CONSOLE"))
+            .child(div().child("SESSION 0x2A"))
             .child(
                 div()
-                    .text_size(px(11.))
-                    .text_color(rgb(MUTED))
-                    .child("PARALLEL"),
-            )
-            .child(
-                Button::new("parallel-less")
-                    .label("-")
-                    .compact()
-                    .on_click(cx.listener(|this, _, _, cx| this.adjust_parallel(-1, cx))),
-            )
-            .child(
-                div()
-                    .w(px(22.))
+                    .flex_1()
                     .flex()
-                    .justify_center()
-                    .font_family(MONO_FONT)
-                    .text_size(px(13.))
-                    .child(parallel.to_string()),
-            )
-            .child(
-                Button::new("parallel-more")
-                    .label("+")
-                    .compact()
-                    .on_click(cx.listener(|this, _, _, cx| this.adjust_parallel(1, cx))),
-            )
-            .child(
-                Button::new("clear-finished")
-                    .label("Clear finished")
-                    .ghost()
-                    .compact()
-                    .on_click(cx.listener(|this, _, _, cx| this.clear_finished(cx))),
+                    .justify_end()
+                    .gap(px(18.))
+                    .child(format!("PID {}", std::process::id()))
+                    .child(format!("UP {elapsed}"))
+                    .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
             )
     }
 
-    fn queue_panel(&self, snapshots: &[JobSnapshot]) -> impl IntoElement {
-        let mut list = div().flex().flex_col();
-        if snapshots.is_empty() {
-            list = list.child(
+    fn top_bar(&self, snapshots: &[JobSnapshot], cx: &mut Context<Self>) -> impl IntoElement {
+        let failed = snapshots
+            .iter()
+            .filter(|job| matches!(job.state, JobState::Failed(_)))
+            .count();
+        let aggregate: f64 = self.speeds.values().copied().sum();
+
+        div()
+            .h(px(64.))
+            .px(px(22.))
+            .flex()
+            .items_center()
+            .gap(px(18.))
+            .bg(rgb(PANEL))
+            .border_b_1()
+            .border_color(rgb(LINE))
+            .child(
                 div()
-                    .p_5()
+                    .size(px(26.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .border_1()
+                    .border_color(rgb(PH))
+                    .font_family(MONO)
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(PH))
+                    .child("Y"),
+            )
+            .child(
+                div()
                     .flex()
                     .flex_col()
-                    .gap_2()
+                    .gap_1()
                     .child(
                         div()
-                            .text_size(px(13.))
-                            .text_color(rgb(FG))
-                            .child("No downloads yet."),
+                            .text_size(px(15.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("TRANSFER CONSOLE"),
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .font_family(MONO)
+                            .text_size(px(9.5))
                             .text_color(rgb(MUTED))
-                            .child("Add a link, choose a format, and it joins the queue. Interrupted jobs resume from their .part file."),
+                            .child("QUEUE · SLOTS · RATE"),
+                    ),
+            )
+            .child(
+                div()
+                    .ml(px(14.))
+                    .flex()
+                    .items_center()
+                    .gap(px(14.))
+                    .child(self.led("NET", true, PH))
+                    .child(self.led("DISK", disk_space(&self.output_dir).is_some(), PH))
+                    .child(self.led(
+                        &format!("{failed} ERR"),
+                        failed > 0,
+                        if failed > 0 { AMBER } else { LINE2 },
+                    )),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(18.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_end()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .font_family(MONO)
+                                    .text_size(px(26.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(PH))
+                                    .child(rate_value(aggregate)),
+                            )
+                            .child(
+                                div()
+                                    .font_family(MONO)
+                                    .text_size(px(9.))
+                                    .text_color(rgb(MUTED))
+                                    .child("MB/S DOWN"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("load-job")
+                            .px_3()
+                            .py_2()
+                            .bg(rgb(PH))
+                            .text_color(rgb(DARK_INK))
+                            .font_family(MONO)
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .cursor_pointer()
+                            .hover(|style| style.bg(rgb(0xA5E45E)))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_modal(window, cx)),
+                            )
+                            .child("LOAD JOB"),
+                    ),
+            )
+    }
+
+    fn led(&self, label: &str, on: bool, color: u32) -> impl IntoElement {
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .font_family(MONO)
+            .text_size(px(9.5))
+            .text_color(rgb(if on { color } else { MUTED }))
+            .child(
+                div()
+                    .size(px(6.))
+                    .rounded_full()
+                    .bg(rgb(if on { color } else { LINE2 })),
+            )
+            .child(label.to_string())
+    }
+
+    fn left_col(&self, snapshots: &[JobSnapshot], cx: &mut Context<Self>) -> impl IntoElement {
+        let running: Vec<&JobSnapshot> = snapshots
+            .iter()
+            .filter(|job| matches!(job.state, JobState::Running))
+            .collect();
+        let aggregate: f64 = self.speeds.values().copied().sum();
+        let parallel = self.queue.max_parallel();
+        let free = parallel.saturating_sub(running.len());
+
+        let mut bars = div().h(px(46.)).flex().items_end().gap(px(3.)).mt(px(14.));
+        let peak = self.history.iter().copied().fold(1.0f64, f64::max);
+        for (index, value) in self.history.iter().enumerate() {
+            let height = ((value / peak) * 46.0).max(2.0);
+            let hot = index + 4 >= self.history.len();
+            bars = bars.child(div().flex_1().h(px(height as f32)).bg(rgb(if hot {
+                PH
+            } else {
+                PH_DIM
+            })));
+        }
+        if self.history.is_empty() {
+            bars = bars.child(div().flex_1().h(px(2.)).bg(rgb(TRACK)));
+        }
+
+        let mut slots = div().flex().flex_col().gap_2().mt_3();
+        for index in 0..parallel {
+            slots = match running.get(index) {
+                Some(job) => slots.child(self.slot(index, job)),
+                None => slots.child(self.free_slot(index)),
+            };
+        }
+
+        let disk = disk_space(&self.output_dir);
+
+        div()
+            .w(px(290.))
+            .flex()
+            .flex_col()
+            .border_r_1()
+            .border_color(rgb(LINE))
+            .child(
+                div()
+                    .px(px(18.))
+                    .py_4()
+                    .child(self.label("THROUGHPUT · LIVE"))
+                    .child(
+                        div()
+                            .mt(px(6.))
+                            .flex()
+                            .items_baseline()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .font_family(MONO)
+                                    .text_size(px(46.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(PH))
+                                    .child(rate_value(aggregate)),
+                            )
+                            .child(
+                                div()
+                                    .font_family(MONO)
+                                    .text_size(px(10.))
+                                    .text_color(rgb(MUTED))
+                                    .child("MB/s"),
+                            ),
+                    )
+                    .child(bars),
+            )
+            .child(div().h(px(1.)).bg(rgb(LINE)))
+            .child(
+                div()
+                    .px(px(18.))
+                    .py_4()
+                    .child(self.label("SLOTS"))
+                    .child(slots)
+                    .child(
+                        div()
+                            .mt_3()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(self.label("LIMIT"))
+                            .child(self.square_button(
+                                "limit-less",
+                                "-",
+                                cx.listener(|this, _, _, cx| this.adjust_parallel(-1, cx)),
+                            ))
+                            .child(
+                                div()
+                                    .w(px(26.))
+                                    .flex()
+                                    .justify_center()
+                                    .font_family(MONO)
+                                    .text_size(px(18.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(parallel.to_string()),
+                            )
+                            .child(self.square_button(
+                                "limit-more",
+                                "+",
+                                cx.listener(|this, _, _, cx| this.adjust_parallel(1, cx)),
+                            ))
+                            .child(div().flex_1())
+                            .child(
+                                div()
+                                    .font_family(MONO)
+                                    .text_size(px(9.5))
+                                    .text_color(rgb(MUTED))
+                                    .child(format!("{free} FREE")),
+                            ),
+                    ),
+            )
+            .child(div().h(px(1.)).bg(rgb(LINE)))
+            .child(
+                div()
+                    .flex_1()
+                    .px(px(18.))
+                    .py_4()
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .child(self.label("OUTPUT"))
+                    .child(
+                        self.sys_row(
+                            "Directory",
+                            &self
+                                .output_dir
+                                .file_name()
+                                .map(|name| name.to_string_lossy().to_string())
+                                .unwrap_or_else(|| self.output_dir.display().to_string()),
+                        ),
+                    )
+                    .child(self.sys_row("Template", DEFAULT_TEMPLATE))
+                    .child(self.sys_row("Resume", "ON"))
+                    .child(self.sys_row("Retries", "10"))
+                    .child(
+                        self.sys_row(
+                            "Disk free",
+                            &disk
+                                .map(|(free, _)| human_bytes(free))
+                                .unwrap_or_else(|| "unavailable".to_string()),
+                        ),
+                    ),
+            )
+    }
+
+    fn slot(&self, index: usize, job: &JobSnapshot) -> impl IntoElement {
+        let percent = if matches!(job.state, JobState::Done(_)) {
+            100.0
+        } else {
+            job.percent()
+        };
+        div()
+            .px_3()
+            .py(px(10.))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .border_1()
+            .border_color(rgb(LINE2))
+            .bg(rgb(RAISE))
+            .child(div().size(px(7.)).rounded_full().bg(rgb(PH)))
+            .child(
+                div()
+                    .w(px(26.))
+                    .font_family(MONO)
+                    .text_size(px(9.))
+                    .text_color(rgb(MUTED))
+                    .child(format!("S{}", index + 1)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(job.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .font_family(MONO)
+                            .text_size(px(9.))
+                            .text_color(rgb(MUTED))
+                            .child(format!("{} · {}", job.format_id, human_bytes(job.done))),
+                    ),
+            )
+            .child(
+                div()
+                    .font_family(MONO)
+                    .text_size(px(10.))
+                    .text_color(rgb(PH))
+                    .child(format!("{percent:.0}%")),
+            )
+    }
+
+    fn free_slot(&self, index: usize) -> impl IntoElement {
+        div()
+            .px_3()
+            .py(px(10.))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .border_1()
+            .border_color(rgb(LINE))
+            .bg(rgb(RAISE))
+            .child(div().size(px(7.)).rounded_full().bg(rgb(LINE2)))
+            .child(
+                div()
+                    .w(px(26.))
+                    .font_family(MONO)
+                    .text_size(px(9.))
+                    .text_color(rgb(MUTED))
+                    .child(format!("S{}", index + 1)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(MUTED))
+                            .child("Free"),
+                    )
+                    .child(
+                        div()
+                            .font_family(MONO)
+                            .text_size(px(9.))
+                            .text_color(rgb(MUTED))
+                            .child("waiting"),
+                    ),
+            )
+            .child(
+                div()
+                    .font_family(MONO)
+                    .text_size(px(10.))
+                    .text_color(rgb(MUTED))
+                    .child("—"),
+            )
+    }
+
+    fn queue_col(&self, snapshots: &[JobSnapshot], cx: &mut Context<Self>) -> impl IntoElement {
+        let active = snapshots.iter().filter(|job| job.state.is_active()).count();
+        let done = snapshots
+            .iter()
+            .filter(|job| matches!(job.state, JobState::Done(_)))
+            .count();
+        let errors = snapshots
+            .iter()
+            .filter(|job| matches!(job.state, JobState::Failed(_) | JobState::Canceled))
+            .count();
+
+        let mut list = div().flex().flex_col().gap(px(10.)).p_4();
+        let mut shown = 0usize;
+        for (index, job) in snapshots.iter().enumerate() {
+            let visible = match self.filter {
+                Filter::All => true,
+                Filter::Active => job.state.is_active(),
+                Filter::Done => matches!(job.state, JobState::Done(_)),
+                Filter::Failed => {
+                    matches!(job.state, JobState::Failed(_) | JobState::Canceled)
+                }
+            };
+            if visible {
+                shown += 1;
+                list = list.child(self.job_row(index, job, cx));
+            }
+        }
+        if shown == 0 {
+            list = list.child(
+                div()
+                    .py(px(40.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .font_family(MONO)
+                            .text_size(px(11.))
+                            .text_color(rgb(MUTED))
+                            .child(if snapshots.is_empty() {
+                                "QUEUE EMPTY"
+                            } else {
+                                "NO JOBS IN THIS VIEW"
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(MUTED))
+                            .child(if snapshots.is_empty() {
+                                "Load a job to start a transfer. Interrupted jobs resume from .part files."
+                            } else {
+                                "Switch the filter or load another job."
+                            }),
                     ),
             );
-        } else {
-            for job in snapshots {
-                list = list.child(self.queue_row(job));
-            }
         }
 
         div()
             .flex_1()
-            .min_h_0()
+            .min_w_0()
             .flex()
             .flex_col()
             .child(
                 div()
-                    .h(px(30.))
-                    .px_4()
+                    .h(px(48.))
+                    .px_5()
                     .flex()
                     .items_center()
-                    .gap_3()
-                    .bg(rgb(SURFACE))
+                    .gap_4()
                     .border_b_1()
-                    .border_color(rgb(BORDER))
-                    .text_size(px(11.))
-                    .text_color(rgb(MUTED))
-                    .child(div().flex_1().child("QUEUE"))
-                    .child(div().w(px(220.)).child("PROGRESS"))
-                    .child(div().w(px(70.)).child("STATE")),
+                    .border_color(rgb(LINE))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("QUEUE"),
+                    )
+                    .child(
+                        div()
+                            .font_family(MONO)
+                            .text_size(px(10.))
+                            .text_color(rgb(MUTED))
+                            .child(format!("{} JOBS", snapshots.len())),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(self.filter_chip("filter-all", Filter::All, "ALL", 0, cx))
+                            .child(self.filter_chip(
+                                "filter-active",
+                                Filter::Active,
+                                "ACTIVE",
+                                active,
+                                cx,
+                            ))
+                            .child(self.filter_chip("filter-done", Filter::Done, "DONE", done, cx))
+                            .child(self.filter_chip(
+                                "filter-err",
+                                Filter::Failed,
+                                "ERR",
+                                errors,
+                                cx,
+                            ))
+                            .child(self.plain_button(
+                                "clear-done",
+                                "CLEAR DONE",
+                                cx.listener(|this, _, _, cx| this.clear_finished(cx)),
+                            )),
+                    ),
             )
             .child(
                 div()
-                    .id("queue-scroll")
+                    .id("jobs-scroll")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -463,111 +1204,480 @@ impl App {
             )
     }
 
-    fn queue_row(&self, job: &JobSnapshot) -> impl IntoElement {
-        let (state_color, state_label) = match &job.state {
-            JobState::Queued => (MUTED, "queued".to_string()),
-            JobState::Running => (ACCENT, "downloading".to_string()),
-            JobState::Done(_) => (ACCENT, "done".to_string()),
-            JobState::Failed(_) => (DANGER, "failed".to_string()),
+    fn filter_chip(
+        &self,
+        id: &'static str,
+        filter: Filter,
+        label: &str,
+        count: usize,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let on = self.filter == filter;
+        let text = if count > 0 && !matches!(filter, Filter::All) {
+            format!("{label} {count}")
+        } else {
+            label.to_string()
         };
-        let percent = match &job.state {
-            JobState::Done(_) => 100.0,
-            _ => job.percent(),
+        div()
+            .id(id)
+            .px(px(8.))
+            .py(px(6.))
+            .border_1()
+            .border_color(rgb(if on { PH } else { LINE }))
+            .font_family(MONO)
+            .text_size(px(10.))
+            .text_color(rgb(if on { PH } else { MUTED }))
+            .cursor_pointer()
+            .hover(|style| style.border_color(rgb(LINE2)).text_color(rgb(INK)))
+            .on_click(cx.listener(move |this, _, _, cx| this.set_filter(filter, cx)))
+            .child(text)
+    }
+
+    fn job_row(&self, index: usize, job: &JobSnapshot, cx: &mut Context<Self>) -> impl IntoElement {
+        let (tone, state_label) = state_tone(&job.state);
+        let percent = if matches!(job.state, JobState::Done(_)) {
+            100.0
+        } else {
+            job.percent()
         };
-        let bytes = match job.total {
-            Some(total) => format!("{} / {}", human_bytes(job.done), human_bytes(total)),
-            None if job.done > 0 => human_bytes(job.done),
-            None => String::new(),
+        let speed = self.speeds.get(&job.id).copied().unwrap_or(0.0);
+        let speed_label = if matches!(job.state, JobState::Running) {
+            rate_label(speed)
+        } else {
+            "—".to_string()
         };
+
+        let percent_label = match &job.state {
+            JobState::Queued => "—".to_string(),
+            JobState::Failed(_) => "ERR".to_string(),
+            JobState::Done(_) => "100%".to_string(),
+            _ => match (job.total, speed) {
+                (Some(total), speed) if speed > 1.0 => {
+                    match eta_label(total.saturating_sub(job.done), speed) {
+                        Some(eta) => format!("{percent:.0}% · {eta}"),
+                        None => format!("{percent:.0}%"),
+                    }
+                }
+                _ => format!("{percent:.0}%"),
+            },
+        };
+
         let detail = match &job.state {
-            JobState::Failed(error) => error.clone(),
+            JobState::Failed(error) => short_error(error),
             JobState::Done(path) => path
                 .file_name()
                 .and_then(|name| name.to_str())
                 .unwrap_or("saved")
                 .to_string(),
-            _ => bytes.clone(),
+            JobState::Canceled => {
+                format!("stopped · {}", human_bytes(job.done))
+            }
+            _ => match job.total {
+                Some(total) => format!("{} / {}", human_bytes(job.done), human_bytes(total)),
+                None => human_bytes(job.done),
+            },
         };
 
+        let mut meter = div().w(px(190.)).h(px(12.)).flex().gap(px(2.));
+        let lit = ((percent / 100.0) * METER_SEGMENTS as f32).round() as usize;
+        for segment in 0..METER_SEGMENTS {
+            let on = segment < lit;
+            meter = meter.child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .bg(rgb(if on { tone } else { TRACK })),
+            );
+        }
+
+        let id = job.id;
+        let mut actions = div().w(px(54.)).flex().justify_end().gap(px(5.));
+        match &job.state {
+            JobState::Queued | JobState::Running => {
+                actions = actions.child(self.icon_button(
+                    ("stop", id),
+                    "■",
+                    cx.listener(move |this, _, _, cx| this.stop_job(id, cx)),
+                ));
+            }
+            JobState::Failed(_) | JobState::Canceled => {
+                actions = actions
+                    .child(self.icon_button(
+                        ("retry", id),
+                        "▶",
+                        cx.listener(move |this, _, _, cx| this.retry_job(id, cx)),
+                    ))
+                    .child(self.icon_button(
+                        ("remove", id),
+                        "×",
+                        cx.listener(move |this, _, _, cx| this.remove_job(id, cx)),
+                    ));
+            }
+            JobState::Done(path) => {
+                let path = path.clone();
+                actions = actions
+                    .child(self.icon_button(
+                        ("reveal", id),
+                        "↗",
+                        cx.listener(move |this, _, _, _cx| {
+                            reveal(&path);
+                            let _ = this;
+                        }),
+                    ))
+                    .child(self.icon_button(
+                        ("remove", id),
+                        "×",
+                        cx.listener(move |this, _, _, cx| this.remove_job(id, cx)),
+                    ));
+            }
+        }
+
         div()
-            .id(("job", job.id as usize))
-            .px_4()
+            .id(("job", id as usize))
+            .px(px(14.))
             .py_3()
             .flex()
             .items_center()
-            .gap_3()
-            .border_b_1()
-            .border_color(rgb(0x18213A))
-            .child(div().size(px(7.)).rounded_full().bg(rgb(state_color)))
+            .gap(px(14.))
+            .border_1()
+            .border_color(rgb(LINE))
+            .bg(rgb(PANEL))
+            .hover(|style| style.border_color(rgb(LINE2)))
+            .child(
+                div()
+                    .w(px(28.))
+                    .font_family(MONO)
+                    .text_size(px(10.))
+                    .text_color(rgb(MUTED))
+                    .child(format!("{:02}", index + 1)),
+            )
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap_1()
                     .child(
                         div()
-                            .text_size(px(13.))
-                            .text_color(rgb(FG))
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .whitespace_nowrap()
                             .overflow_hidden()
+                            .text_ellipsis()
                             .child(job.title.clone()),
                     )
                     .child(
                         div()
-                            .font_family(MONO_FONT)
-                            .text_size(px(10.))
-                            .text_color(rgb(if matches!(job.state, JobState::Failed(_)) {
-                                DANGER
-                            } else {
-                                MUTED
-                            }))
+                            .font_family(MONO)
+                            .text_size(px(9.5))
+                            .text_color(rgb(MUTED))
+                            .whitespace_nowrap()
                             .overflow_hidden()
+                            .text_ellipsis()
                             .child(format!("{} · {}", job.format_id, detail)),
                     ),
             )
+            .child(meter)
             .child(
-                div().w(px(220.)).child(
-                    Progress::new(SharedString::from(format!("job-{}", job.id)))
-                        .value(percent)
-                        .color(rgb(state_color)),
-                ),
+                div()
+                    .w(px(88.))
+                    .flex()
+                    .justify_end()
+                    .font_family(MONO)
+                    .text_size(px(10.))
+                    .text_color(rgb(MUTED))
+                    .whitespace_nowrap()
+                    .child(percent_label),
             )
             .child(
                 div()
-                    .w(px(70.))
+                    .w(px(68.))
                     .flex()
                     .justify_end()
-                    .text_size(px(11.))
-                    .text_color(rgb(state_color))
+                    .font_family(MONO)
+                    .text_size(px(10.))
+                    .text_color(rgb(INK))
+                    .whitespace_nowrap()
+                    .child(speed_label),
+            )
+            .child(
+                div()
+                    .w(px(44.))
+                    .flex()
+                    .justify_end()
+                    .font_family(MONO)
+                    .text_size(px(9.))
+                    .text_color(rgb(tone))
                     .child(state_label),
             )
+            .child(actions)
     }
 
-    fn status_bar(&self, snapshots: &[JobSnapshot]) -> impl IntoElement {
+    fn right_col(&self, snapshots: &[JobSnapshot]) -> impl IntoElement {
+        let disk = disk_space(&self.output_dir);
         let active = snapshots.iter().filter(|job| job.state.is_active()).count();
+        let queued = snapshots
+            .iter()
+            .filter(|job| matches!(job.state, JobState::Queued))
+            .count();
         let done = snapshots
             .iter()
             .filter(|job| matches!(job.state, JobState::Done(_)))
             .count();
+        let failed = snapshots
+            .iter()
+            .filter(|job| matches!(job.state, JobState::Failed(_)))
+            .count();
+        let stopped = snapshots
+            .iter()
+            .filter(|job| matches!(job.state, JobState::Canceled))
+            .count();
+
+        let (used_fraction, used_label, free_label) = match disk {
+            Some((free, total)) if total > 0 => {
+                let used = total.saturating_sub(free);
+                (
+                    used as f32 / total as f32,
+                    human_bytes(used),
+                    human_bytes(free),
+                )
+            }
+            _ => (0.0, "—".to_string(), "—".to_string()),
+        };
+
+        let mut log = div().flex().flex_col().gap_1().mt_2();
+        if self.events.is_empty() {
+            log = log.child(
+                div()
+                    .font_family(MONO)
+                    .text_size(px(9.5))
+                    .text_color(rgb(MUTED))
+                    .child("no events yet"),
+            );
+        }
+        for line in self.events.iter().take(LOG_LINES) {
+            let color = match line.kind {
+                EventKind::Info => MUTED,
+                EventKind::Good => PH,
+                EventKind::Warn => AMBER,
+                EventKind::Error => RED,
+            };
+            log = log.child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .font_family(MONO)
+                    .text_size(px(9.5))
+                    .text_color(rgb(color))
+                    .child(div().text_color(rgb(MUTED)).child(clock(line.at)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(line.text.clone()),
+                    ),
+            );
+        }
+
+        div()
+            .w(px(318.))
+            .flex()
+            .flex_col()
+            .border_l_1()
+            .border_color(rgb(LINE))
+            .child(
+                div()
+                    .px(px(18.))
+                    .py_4()
+                    .child(self.label("DISK"))
+                    .child(self.sys_row(&self.output_dir.display().to_string(), &free_label))
+                    .child(
+                        div()
+                            .h(px(6.))
+                            .mt_2()
+                            .bg(rgb(TRACK))
+                            .child(div().h_full().w(px(282.0 * used_fraction)).bg(rgb(PH_DIM))),
+                    )
+                    .child(
+                        div()
+                            .mt_2()
+                            .flex()
+                            .justify_between()
+                            .font_family(MONO)
+                            .text_size(px(9.5))
+                            .text_color(rgb(MUTED))
+                            .child(format!("used {used_label}"))
+                            .child(format!("{:.0}%", used_fraction * 100.0)),
+                    ),
+            )
+            .child(div().h(px(1.)).bg(rgb(LINE)))
+            .child(
+                div()
+                    .px(px(18.))
+                    .py_4()
+                    .child(self.label("CONNECTIONS"))
+                    .child(self.sys_row("Fragments", "1"))
+                    .child(self.sys_row("Retries", "10"))
+                    .child(self.sys_row("Resume", "ON"))
+                    .child(self.sys_row("Proxy", "none")),
+            )
+            .child(div().h(px(1.)).bg(rgb(LINE)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .px(px(18.))
+                    .py_4()
+                    .child(self.label("EVENT LOG"))
+                    .child(log),
+            )
+            .child(div().h(px(1.)).bg(rgb(LINE)))
+            .child(
+                div()
+                    .px(px(18.))
+                    .py_4()
+                    .child(self.label("QUEUE"))
+                    .child(self.sys_row("Active", &active.to_string()))
+                    .child(self.sys_row("Waiting", &queued.to_string()))
+                    .child(self.sys_row("Done", &done.to_string()))
+                    .child(self.sys_row("Stopped / errors", &format!("{stopped} / {failed}"))),
+            )
+    }
+
+    fn footer(&self) -> impl IntoElement {
         div()
             .h(px(30.))
-            .px_4()
+            .px(px(18.))
             .flex()
             .items_center()
-            .gap_3()
+            .gap(px(14.))
+            .bg(rgb(PANEL))
             .border_t_1()
-            .border_color(rgb(BORDER))
-            .bg(rgb(SURFACE))
-            .text_size(px(11.))
+            .border_color(rgb(LINE))
+            .font_family(MONO)
+            .text_size(px(9.5))
+            .text_color(rgb(MUTED))
+            .child(div().text_color(rgb(PH)).child(">"))
+            .child(format!(
+                "queue --limit {} --resume on",
+                self.queue.max_parallel()
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .justify_end()
+                    .gap_4()
+                    .child("CTRL+N new")
+                    .child("ESC close"),
+            )
+    }
+
+    fn label(&self, text: &str) -> impl IntoElement {
+        div()
+            .font_family(MONO)
+            .text_size(px(9.5))
+            .text_color(rgb(MUTED))
+            .child(text.to_string())
+    }
+
+    fn sys_row(&self, left: &str, right: &str) -> impl IntoElement {
+        div()
+            .flex()
+            .justify_between()
+            .items_baseline()
+            .py(px(7.))
+            .border_b_1()
+            .border_color(rgb(LINE))
+            .font_family(MONO)
+            .text_size(px(10.))
             .text_color(rgb(MUTED))
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
+                    .whitespace_nowrap()
                     .overflow_hidden()
-                    .child(format!("Saves to {}", self.output_dir.display())),
+                    .text_ellipsis()
+                    .child(left.to_string()),
             )
-            .child(div().child(format!("{active} active · {done} done")))
+            .child(
+                div()
+                    .ml_2()
+                    .text_color(rgb(INK))
+                    .font_weight(FontWeight::MEDIUM)
+                    .whitespace_nowrap()
+                    .child(right.to_string()),
+            )
+    }
+
+    fn square_button(
+        &self,
+        id: &'static str,
+        glyph: &str,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
+    ) -> impl IntoElement {
+        div()
+            .id(id)
+            .size(px(26.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .border_1()
+            .border_color(rgb(LINE2))
+            .font_family(MONO)
+            .text_size(px(14.))
+            .cursor_pointer()
+            .hover(|style| style.border_color(rgb(PH)).text_color(rgb(PH)))
+            .on_click(handler)
+            .child(glyph.to_string())
+    }
+
+    fn plain_button(
+        &self,
+        id: &'static str,
+        label: &str,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
+    ) -> impl IntoElement {
+        div()
+            .id(id)
+            .px(px(8.))
+            .py(px(6.))
+            .border_1()
+            .border_color(rgb(LINE))
+            .font_family(MONO)
+            .text_size(px(10.))
+            .text_color(rgb(MUTED))
+            .cursor_pointer()
+            .hover(|style| style.border_color(rgb(PH)).text_color(rgb(PH)))
+            .on_click(handler)
+            .child(label.to_string())
+    }
+
+    fn icon_button(
+        &self,
+        id: (&'static str, u64),
+        glyph: &str,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
+    ) -> impl IntoElement {
+        div()
+            .id(id)
+            .size(px(22.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .border_1()
+            .border_color(rgb(LINE))
+            .font_family(MONO)
+            .text_size(px(10.))
+            .text_color(rgb(MUTED))
+            .cursor_pointer()
+            .hover(|style| style.border_color(rgb(PH)).text_color(rgb(PH)))
+            .on_click(handler)
+            .child(glyph.to_string())
     }
 
     fn modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -577,212 +1687,338 @@ impl App {
             .map(|selection| selection.summary())
             .unwrap_or_else(|| "No matching format".to_string());
         let can_add = self.selection.is_some() && !self.busy;
+        let busy_slots = self.queue.max_parallel().saturating_sub(
+            self.queue
+                .snapshot()
+                .iter()
+                .filter(|job| matches!(job.state, JobState::Running))
+                .count(),
+        );
 
         let mut rows = div().flex().flex_col();
         if self.formats.is_empty() {
             rows = rows.child(
                 div()
                     .p_4()
-                    .text_size(px(12.))
+                    .font_family(MONO)
+                    .text_size(px(10.))
                     .text_color(rgb(MUTED))
                     .child("Fetch a URL to list its formats."),
             );
         } else {
             for (index, format) in self.formats.iter().enumerate() {
                 let pinned = self.pinned == Some(index);
-                let mut row = div()
-                    .id(("modal-format", index))
-                    .h(px(34.))
-                    .px_3()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .border_b_1()
-                    .border_color(rgb(0x18213A))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(rgb(0x16203A)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.pinned = Some(index);
-                        this.recompute(cx);
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .w(px(46.))
-                            .font_family(MONO_FONT)
-                            .text_size(px(12.))
-                            .text_color(rgb(if pinned { ACCENT } else { FG }))
-                            .child(format.format_id.clone()),
-                    )
-                    .child(
-                        div()
-                            .w(px(118.))
-                            .text_size(px(12.))
-                            .child(format.resolution().unwrap_or_else(|| "-".into())),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .font_family(MONO_FONT)
-                            .text_size(px(11.))
-                            .text_color(rgb(MUTED))
-                            .child(codecs_label(format)),
-                    )
-                    .child(
-                        div()
-                            .w(px(82.))
-                            .flex()
-                            .justify_end()
-                            .font_family(MONO_FONT)
-                            .text_size(px(11.))
-                            .text_color(rgb(MUTED))
-                            .child(
-                                format
-                                    .bytes()
-                                    .map(human_bytes)
-                                    .unwrap_or_else(|| "~".to_string()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .w(px(34.))
-                            .text_size(px(12.))
-                            .text_color(rgb(MUTED))
-                            .child(format.ext.clone()),
-                    );
-                if pinned {
-                    row = row.bg(rgb(RAISED)).border_l_2().border_color(rgb(ACCENT));
-                }
-                rows = rows.child(row);
+                rows = rows.child(self.format_row(index, format, pinned, cx));
             }
         }
+
+        let title_line = self
+            .info
+            .as_ref()
+            .map(|info| {
+                let mut meta = Vec::new();
+                if let Some(uploader) = &info.uploader {
+                    meta.push(uploader.clone());
+                }
+                if let Some(duration) = info.duration_label() {
+                    meta.push(duration);
+                }
+                meta.push(format!(
+                    "{} {}",
+                    info.formats.len(),
+                    if info.formats.len() == 1 {
+                        "format"
+                    } else {
+                        "formats"
+                    }
+                ));
+                (info.title.clone(), meta.join(" · "))
+            })
+            .unwrap_or_else(|| ("No media loaded".to_string(), String::new()));
 
         div()
             .absolute()
             .top_0()
             .left_0()
             .size_full()
-            .bg(rgba(0x000000C0))
+            .bg(rgba(0x030604C7))
             .flex()
             .items_center()
             .justify_center()
             .child(
                 div()
                     .w(px(760.))
-                    .max_h(px(580.))
-                    .p_5()
+                    .max_h(px(620.))
                     .flex()
                     .flex_col()
-                    .gap_3()
-                    .bg(rgb(SURFACE))
+                    .bg(rgb(PANEL))
                     .border_1()
-                    .border_color(rgb(BORDER))
-                    .rounded_lg()
+                    .border_color(rgb(LINE2))
                     .child(
                         div()
+                            .px(px(18.))
+                            .py(px(14.))
                             .flex()
                             .items_center()
                             .justify_between()
+                            .border_b_1()
+                            .border_color(rgb(LINE2))
                             .child(
                                 div()
-                                    .text_size(px(15.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child("Add download"),
+                                    .font_family(MONO)
+                                    .text_size(px(13.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(PH))
+                                    .child("LOAD JOB"),
                             )
-                            .child(
-                                Button::new("modal-close")
-                                    .label("Close")
-                                    .ghost()
-                                    .compact()
-                                    .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx))),
-                            ),
+                            .child(self.plain_button(
+                                "sheet-close",
+                                "CLOSE",
+                                cx.listener(|this, _, _, cx| this.close_modal(cx)),
+                            )),
                     )
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .child(div().flex_1().min_w_0().child(Input::new(&self.url)))
-                            .child(
-                                Button::new("modal-fetch")
-                                    .label("Fetch")
-                                    .success()
-                                    .bg(rgb(ACCENT))
-                                    .text_color(rgb(BG))
-                                    .loading(self.busy)
-                                    .on_click(
-                                        cx.listener(|this, _, window, cx| this.fetch(window, cx)),
-                                    ),
-                            ),
-                    )
-                    .when_some(self.error.clone(), |this, error| {
-                        this.child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(rgb(DANGER))
-                                .child(error),
-                        )
-                    })
-                    .child(
-                        div()
-                            .id("modal-formats")
-                            .flex_1()
-                            .min_h_0()
-                            .max_h(px(300.))
-                            .overflow_y_scroll()
-                            .border_1()
-                            .border_color(rgb(BORDER))
-                            .rounded_md()
-                            .child(rows),
-                    )
-                    .child(
-                        div()
+                            .px(px(18.))
+                            .py(px(16.))
                             .flex()
                             .flex_col()
-                            .gap_1()
+                            .gap(px(14.))
+                            .min_h_0()
                             .child(
                                 div()
-                                    .text_size(px(11.))
-                                    .text_color(rgb(MUTED))
-                                    .child("FORMAT SELECTOR"),
+                                    .flex()
+                                    .gap_2()
+                                    .child(div().flex_1().min_w_0().child(Input::new(&self.url)))
+                                    .child(
+                                        div()
+                                            .id("sheet-fetch")
+                                            .px(px(12.))
+                                            .py(px(11.))
+                                            .bg(rgb(PH))
+                                            .text_color(rgb(DARK_INK))
+                                            .font_family(MONO)
+                                            .text_size(px(11.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .cursor_pointer()
+                                            .hover(|style| style.bg(rgb(0xA5E45E)))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                if !this.busy {
+                                                    this.fetch(window, cx);
+                                                }
+                                            }))
+                                            .child(if self.busy { "FETCHING…" } else { "FETCH" }),
+                                    ),
                             )
                             .child(
                                 div()
-                                    .font_family(MONO_FONT)
-                                    .child(Input::new(&self.selector)),
+                                    .flex()
+                                    .items_baseline()
+                                    .justify_between()
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .whitespace_nowrap()
+                                                    .overflow_hidden()
+                                                    .text_ellipsis()
+                                                    .child(title_line.0),
+                                            )
+                                            .child(
+                                                div()
+                                                    .font_family(MONO)
+                                                    .text_size(px(9.5))
+                                                    .text_color(rgb(MUTED))
+                                                    .child(title_line.1),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .font_family(MONO)
+                                            .text_size(px(9.5))
+                                            .text_color(rgb(MUTED))
+                                            .whitespace_nowrap()
+                                            .child(format!("{busy_slots} slots free")),
+                                    ),
+                            )
+                            .when_some(self.error.clone(), |this, error| {
+                                this.child(
+                                    div()
+                                        .font_family(MONO)
+                                        .text_size(px(10.))
+                                        .text_color(rgb(RED))
+                                        .child(error),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .id("sheet-formats")
+                                    .flex_1()
+                                    .min_h_0()
+                                    .max_h(px(280.))
+                                    .overflow_y_scroll()
+                                    .border_1()
+                                    .border_color(rgb(LINE2))
+                                    .child(rows),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(self.label("FORMAT SELECTOR"))
+                                    .child(
+                                        div().font_family(MONO).child(Input::new(&self.selector)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .font_family(MONO)
+                                    .text_size(px(10.))
+                                    .text_color(rgb(MUTED))
+                                    .child(summary),
                             ),
                     )
                     .child(
                         div()
-                            .text_size(px(11.))
-                            .text_color(rgb(MUTED))
-                            .child(summary),
-                    )
-                    .child(
-                        div()
+                            .px(px(18.))
+                            .py(px(12.))
                             .flex()
                             .items_center()
-                            .justify_end()
-                            .gap_3()
+                            .justify_between()
+                            .border_t_1()
+                            .border_color(rgb(LINE2))
                             .child(
-                                Button::new("modal-cancel")
-                                    .label("Cancel")
-                                    .ghost()
-                                    .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx))),
+                                div()
+                                    .font_family(MONO)
+                                    .text_size(px(9.5))
+                                    .text_color(rgb(MUTED))
+                                    .child(format!(
+                                        "{} · resume ON · limit {} · {busy_slots} slots free",
+                                        self.output_dir.display(),
+                                        self.queue.max_parallel()
+                                    )),
                             )
                             .child(
-                                Button::new("modal-add")
-                                    .label("Add to queue")
-                                    .success()
-                                    .bg(rgb(ACCENT))
-                                    .text_color(rgb(BG))
-                                    .disabled(!can_add)
-                                    .on_click(cx.listener(|this, _, _, cx| this.enqueue(cx))),
+                                div()
+                                    .id("sheet-enqueue")
+                                    .px(px(12.))
+                                    .py(px(9.))
+                                    .bg(rgb(if can_add { PH } else { LINE2 }))
+                                    .text_color(rgb(if can_add { DARK_INK } else { MUTED }))
+                                    .font_family(MONO)
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if this.selection.is_some() && !this.busy {
+                                            this.enqueue(cx);
+                                        }
+                                    }))
+                                    .child("ENQUEUE"),
                             ),
                     ),
             )
+    }
+
+    fn format_row(
+        &self,
+        index: usize,
+        format: &Format,
+        pinned: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let tag = format.resolution().unwrap_or_else(|| {
+            if format.vcodec.as_deref() == Some("none") {
+                "AUDIO".into()
+            } else if format.vcodec.is_some() {
+                "VIDEO".into()
+            } else {
+                "MEDIA".into()
+            }
+        });
+        let size = format
+            .bytes()
+            .map(human_bytes)
+            .unwrap_or_else(|| "~".to_string());
+
+        let mut row = div()
+            .id(("format", index))
+            .px(px(12.))
+            .py(px(9.))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .border_b_1()
+            .border_color(rgb(LINE))
+            .cursor_pointer()
+            .hover(|style| style.bg(rgb(RAISE)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.pinned = Some(index);
+                this.recompute(cx);
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(if pinned { INK } else { INK }))
+                            .child(format!("{} · {}", tag, codecs_label(format))),
+                    )
+                    .child(
+                        div()
+                            .font_family(MONO)
+                            .text_size(px(9.5))
+                            .text_color(rgb(MUTED))
+                            .child(format!("{} · {}", format.format_id, format.ext)),
+                    ),
+            )
+            .child(
+                div()
+                    .w(px(92.))
+                    .flex()
+                    .justify_end()
+                    .font_family(MONO)
+                    .text_size(px(10.))
+                    .text_color(rgb(MUTED))
+                    .child(size),
+            )
+            .child(
+                div()
+                    .w(px(76.))
+                    .flex()
+                    .justify_end()
+                    .font_family(MONO)
+                    .text_size(px(9.5))
+                    .text_color(rgb(MUTED))
+                    .child(tag),
+            )
+            .child(
+                div()
+                    .w(px(58.))
+                    .flex()
+                    .justify_end()
+                    .font_family(MONO)
+                    .text_size(px(9.))
+                    .text_color(rgb(if pinned { PH } else { MUTED }))
+                    .child(if pinned { "PINNED" } else { "PIN" }),
+            );
+        if pinned {
+            row = row.bg(rgb(RAISE)).border_l_2().border_color(rgb(PH));
+        }
+        row
     }
 }
 
@@ -792,9 +2028,19 @@ fn main() {
         .run(move |cx| {
             gpui_kit::init(cx);
             Theme::change(ThemeMode::Dark, None, cx);
+            cx.bind_keys([
+                KeyBinding::new("ctrl-n", NewJob, None),
+                KeyBinding::new("escape", CloseSheet, None),
+            ]);
 
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::centered(None, size(px(1080.), px(640.)), cx)),
+                window_bounds: Some(WindowBounds::centered(None, size(px(1440.), px(900.)), cx)),
+                window_min_size: Some(size(px(1180.), px(720.))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("YTDLP / Transfer Console".into()),
+                    appears_transparent: false,
+                    traffic_light_position: None,
+                }),
                 ..Default::default()
             };
 

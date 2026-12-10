@@ -165,9 +165,11 @@ Manifest formats are detected by protocol or by an `.m3u8`/`.mpd` path:
 
 ### Desktop UI
 
-Operate-mode design: a dense dark instrument panel, one signal-green accent, and the format selector exposed rather than hidden. Format IDs, codecs, sizes and the selector use **FiraCode Nerd Font**; prose uses the system sans (Segoe UI Variable on this machine). Every control is keyboard reachable and exposed through AccessKit — the GUI download was verified by invoking the button through the UIA tree, not by clicking pixels.
+The **Transfer Console**: a queue manager for parallel downloads, drawn as a dark instrument panel with one signal-green accent. Load a link into a sheet that lists every format, pin one (or type a selector), and enqueue. The queue keeps 1-8 jobs running at once and shows per-job rate, ETA, a 24-segment meter, aggregate throughput with live history, slot occupancy, disk free and an event log. Each row can be stopped (cooperative cancel at the next chunk boundary), retried (resumes from its `.part` file), removed, or revealed in Explorer. Filters split all, active, done and errors. `ytdlp-desktop <url>...` queues URLs with the default selector.
 
-Tokens are in [DESIGN.md](DESIGN.md); product constraints are in [PRODUCT.md](PRODUCT.md).
+Prose uses the system sans (Segoe UI Variable on this machine); IDs, sizes and the selector use a monospace face. Every control is keyboard reachable and exposed through AccessKit — the GUI download was verified by invoking the button through the UIA tree, not by clicking pixels.
+
+Tokens are in [DESIGN.md](DESIGN.md); product constraints are in [PRODUCT.md](PRODUCT.md). The six explored directions live in [docs/mockups](docs/mockups/index.html); 02 is the one implemented.
 
 ### Android
 
@@ -231,7 +233,7 @@ The emulator on the build machine requires WHPX/AEHD (administrator + reboot), a
 
 ## Verification
 
-- `cargo test --workspace` — **197 tests** (194 core, 3 CLI), no warnings, `cargo fmt --check` clean.
+- `cargo test --workspace` - **200 tests** (197 core, 3 CLI), no warnings, `cargo fmt --check` clean.
 - CLI on live pages: extraction, format listing, selector fallback, and a 788,493-byte download.
 - Resume, against the same YouTube itag `394` (70.0 MiB):
   - interrupted at ~24 MiB, rerun resumed at **34.1% / 23.9 MiB** and finished at 73,403,376 bytes;

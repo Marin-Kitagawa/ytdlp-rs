@@ -88,6 +88,9 @@ fn manifest_query(data: &Value) -> Vec<(String, String)> {
                 ));
             }
         }
+        // Feature unification can swap serde_json's map implementation, so sort
+        // the signed parameters instead of relying on iteration order.
+        pairs.sort_by(|left, right| left.0.cmp(&right.0));
     }
     if let Some(session) = text_at(data, &["sessionID"]) {
         pairs.push(("sessionID".into(), session));
