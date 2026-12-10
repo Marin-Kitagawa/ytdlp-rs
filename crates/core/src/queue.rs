@@ -12,12 +12,14 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
+use serde::{Deserialize, Serialize};
+
 use crate::download::{self, DownloadOptions};
 use crate::model::Info;
 use crate::selector::Selection;
 use crate::Error;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum JobState {
     Queued,
     Running,
@@ -59,6 +61,23 @@ impl JobSnapshot {
             _ => 0.0,
         }
     }
+}
+
+/// A job serialized for persistence. It keeps the resolved formats so a
+/// restored job can be retried without re-extracting, and the last known
+/// progress so the console can show how far it got.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavedJob {
+    pub id: u64,
+    pub title: String,
+    pub format_id: String,
+    pub state: JobState,
+    pub done: u64,
+    pub total: Option<u64>,
+    pub info: Info,
+    pub selection: Selection,
+    pub out_dir: PathBuf,
+    pub template: String,
 }
 
 struct Job {
@@ -211,6 +230,72 @@ impl DownloadQueue {
             guard.jobs.retain(|job| job.snapshot.state.is_active());
         }
         self.shared.1.notify_all();
+    }
+
+    /// Every job as a persistable record, including progress and state.
+    pub fn saved(&self) -> Vec<SavedJob> {
+        self.shared
+            .0
+            .lock()
+            .map(|guard| {
+                guard
+                    .jobs
+                    .iter()
+                    .map(|job| SavedJob {
+                        id: job.snapshot.id,
+                        title: job.snapshot.title.clone(),
+                        format_id: job.snapshot.format_id.clone(),
+                        state: job.snapshot.state.clone(),
+                        done: job.snapshot.done,
+                        total: job.snapshot.total,
+                        info: job.info.clone(),
+                        selection: job.selection.clone(),
+                        out_dir: job.out_dir.clone(),
+                        template: job.template.clone(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Restore a saved job without starting it. A job that was queued or
+    /// running when the process ended becomes stopped, keeping its last
+    /// progress; retry then resumes from the `.part` file.
+    pub fn restore(&self, saved: SavedJob) {
+        let state = match saved.state {
+            JobState::Queued | JobState::Running => JobState::Canceled,
+            other => other,
+        };
+        let total = saved.total.or_else(|| saved.selection.total_bytes());
+        if let Ok(mut guard) = self.shared.0.lock() {
+            if guard.jobs.iter().any(|job| job.snapshot.id == saved.id) {
+                return;
+            }
+            guard.jobs.push(Job {
+                snapshot: JobSnapshot {
+                    id: saved.id,
+                    title: saved.title,
+                    format_id: saved.format_id,
+                    state,
+                    done: saved.done,
+                    total,
+                },
+                info: saved.info,
+                selection: saved.selection,
+                out_dir: saved.out_dir,
+                template: saved.template,
+                options: DownloadOptions::default(),
+                cancel: Arc::new(AtomicBool::new(false)),
+            });
+            let next = guard
+                .jobs
+                .iter()
+                .map(|job| job.snapshot.id)
+                .max()
+                .unwrap_or(0)
+                + 1;
+            self.next_id.fetch_max(next, Ordering::Relaxed);
+        }
     }
 
     /// Stop a job. Queued jobs stop immediately; running jobs stop at the next
@@ -624,6 +709,39 @@ mod tests {
 
         server.join().expect("server");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restored_jobs_keep_progress_and_become_stopped() {
+        let (info, format) = job_info("p", "https://example.test/p".to_string());
+        let selection = selection_for(format);
+        let dir = std::env::temp_dir().join("ytdlp-rs-restore-test");
+        let queue = DownloadQueue::new(1);
+        let saved = SavedJob {
+            id: 7,
+            title: "Job p".to_string(),
+            format_id: "0".to_string(),
+            state: JobState::Running,
+            done: 42,
+            total: Some(100),
+            info,
+            selection,
+            out_dir: dir,
+            template: "%(id)s.%(ext)s".to_string(),
+        };
+
+        queue.restore(saved.clone());
+        let restored = queue.snapshot();
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].id, 7);
+        assert_eq!(restored[0].state, JobState::Canceled);
+        assert_eq!(restored[0].done, 42);
+        assert_eq!(restored[0].percent(), 42.0);
+        assert_eq!(queue.saved()[0].state, JobState::Canceled);
+
+        // Restoring the same id twice must not duplicate the row.
+        queue.restore(saved);
+        assert_eq!(queue.snapshot().len(), 1);
     }
 
     #[test]

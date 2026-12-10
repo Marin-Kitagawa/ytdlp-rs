@@ -5,6 +5,8 @@
 //! suffix, `all`, `mergeall`, raw format ids, `/` fallbacks, `+` merges, and
 //! `[key op value]` filters with `K`/`M`/`G` suffixes.
 
+use serde::{Deserialize, Serialize};
+
 use crate::model::{Format, Info};
 
 pub const DEFAULT_SELECTOR: &str = "bv*+ba/b";
@@ -64,7 +66,7 @@ pub enum SelectError {
 }
 
 /// The resolved outcome of a selector: what will actually be fetched.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Selection {
     pub video: Option<Format>,
     pub audio: Option<Format>,

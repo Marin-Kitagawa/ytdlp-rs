@@ -7,6 +7,8 @@
 //! resumes from its `.part` file, can be stopped, retried or removed, and the
 //! console shows live per-job rate, aggregate throughput and an event log.
 
+mod history;
+
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -88,6 +90,8 @@ struct App {
     speeds: HashMap<u64, f64>,
     seen: HashMap<u64, String>,
     history: VecDeque<f64>,
+    store: Option<history::HistoryDb>,
+    last_persist: Instant,
     events: VecDeque<EventLine>,
     _subs: Vec<Subscription>,
 }
@@ -261,6 +265,32 @@ impl App {
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty());
 
+        let queue = Arc::new(DownloadQueue::new(2));
+        let mut store = None;
+        let mut restored = 0usize;
+        let history_path = history::history_db_path();
+        match history::HistoryDb::open(&history_path) {
+            Ok(db) => {
+                match db.load() {
+                    Ok(jobs) => {
+                        restored = jobs.len();
+                        for job in jobs {
+                            queue.restore(job);
+                        }
+                    }
+                    Err(err) => eprintln!(
+                        "[ytdlp-rs] could not load history {}: {err}",
+                        history_path.display()
+                    ),
+                }
+                store = Some(db);
+            }
+            Err(err) => eprintln!(
+                "[ytdlp-rs] could not open history {}: {err}",
+                history_path.display()
+            ),
+        }
+
         let mut app = Self {
             url,
             selector,
@@ -274,16 +304,30 @@ impl App {
             ticker: false,
             idle_ticks: 0,
             filter: Filter::All,
-            queue: Arc::new(DownloadQueue::new(2)),
+            queue,
             output_dir: downloads_dir(),
             started: Instant::now(),
             samples: HashMap::new(),
             speeds: HashMap::new(),
             seen: HashMap::new(),
             history: VecDeque::new(),
+            store,
+            last_persist: Instant::now(),
             events: VecDeque::new(),
             _subs: subs,
         };
+
+        // Restored jobs are already persisted; mark them seen so the event
+        // log does not replay every transition from the previous session.
+        for snapshot in app.queue.snapshot() {
+            app.seen.insert(snapshot.id, state_key(&snapshot.state));
+        }
+        if restored > 0 {
+            app.push_event(
+                EventKind::Info,
+                format!("restored {restored} job(s) from history"),
+            );
+        }
 
         if let Some(value) = initial_url {
             app.modal_open = true;
@@ -464,6 +508,7 @@ impl App {
         );
         self.seen.insert(id, "queued".to_string());
         self.push_event(EventKind::Good, format!("job {id:02} loaded · {title}"));
+        self.persist();
         self.modal_open = false;
         self.info = None;
         self.formats.clear();
@@ -481,6 +526,18 @@ impl App {
             text,
         });
         self.events.truncate(40);
+    }
+
+    /// Write the queue's state and progress to SQLite. Called on every queue
+    /// mutation and at most once a second while downloads run.
+    fn persist(&mut self) {
+        if let Some(store) = self.store.as_mut() {
+            let jobs = self.queue.saved();
+            if let Err(err) = store.save(&jobs) {
+                eprintln!("[ytdlp-rs] could not save history: {err}");
+            }
+        }
+        self.last_persist = Instant::now();
     }
 
     fn tick(&mut self) {
@@ -546,6 +603,10 @@ impl App {
         while self.history.len() > HISTORY {
             self.history.pop_front();
         }
+
+        if self.last_persist.elapsed() >= Duration::from_secs(1) {
+            self.persist();
+        }
     }
 
     fn start_ticker(&mut self, cx: &mut Context<Self>) {
@@ -600,11 +661,13 @@ impl App {
         self.samples.retain(|id, _| live.contains(id));
         self.speeds.retain(|id, _| live.contains(id));
         self.seen.retain(|id, _| live.contains(id));
+        self.persist();
         cx.notify();
     }
 
     fn stop_job(&mut self, id: u64, cx: &mut Context<Self>) {
         self.queue.cancel(id);
+        self.persist();
         self.start_ticker(cx);
         cx.notify();
     }
@@ -613,6 +676,7 @@ impl App {
         if self.queue.retry(id) {
             self.seen.insert(id, "queued".to_string());
             self.push_event(EventKind::Info, format!("job {id:02} retried"));
+            self.persist();
             self.start_ticker(cx);
         }
         cx.notify();
@@ -623,6 +687,7 @@ impl App {
             self.samples.remove(&id);
             self.speeds.remove(&id);
             self.seen.remove(&id);
+            self.persist();
         }
         cx.notify();
     }

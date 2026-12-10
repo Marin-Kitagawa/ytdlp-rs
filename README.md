@@ -32,6 +32,7 @@ The mobile app therefore gets identical extraction, selection, transfer and resu
 | Site extractors — 138 total: `youtube`, `direct`, `generic` + 135 site ports | fixture-tested; 57 of the newest 58 probed live |
 | Download pipeline — `.part` resume, retries, rate limit, concurrent fragments, merge | verified end-to-end |
 | Parallel job queue — bounded worker pool, stop/retry/remove, per-job resume | verified with unit and live tests |
+| Queue history — SQLite-backed state and progress across restarts | verified with a kill/relaunch test |
 | YouTube — InnerTube via visionOS + `visitorData`, ANDROID fallback, playlist browse | verified end-to-end |
 | HLS / DASH — parse, assemble, ordered concurrent fragments | verified live (585 MB, 4 workers) |
 | Post-processing — extract audio, remux, recode, embed thumbnail/metadata | verified end-to-end |
@@ -42,7 +43,7 @@ The mobile app therefore gets identical extraction, selection, transfer and resu
 | Android app — Kotlin + Compose | APK builds and packages both ABIs |
 | CI / releases — Linux, Windows, macOS, Android workflows | build on every push; assets published on `v*` tags |
 
-Release binaries (Windows, x86_64): `ytdlp.exe` 7.5 MB, `ytdlp-desktop.exe` 29.7 MB.
+Release binaries (Windows, x86_64): `ytdlp.exe` 7.5 MB, `ytdlp-desktop.exe` 31.5 MB.
 
 ## Site coverage
 
@@ -245,6 +246,8 @@ The desktop app is a queue manager, drawn as a dark instrument panel with one si
 
 `ytdlp-desktop <url>...` queues URLs with the default selector. Every control is keyboard reachable and exposed through AccessKit. Release builds use the Windows GUI subsystem, so double-clicking the executable does not open a console or Windows Terminal; debug builds keep the console for logs. The implemented direction is 02 of the six explored in [docs/mockups](docs/mockups/index.html).
 
+Queue history is stored in SQLite at `%APPDATA%\ytdlp-rs\history.db` (`$XDG_STATE_HOME` or `~/.local/state` elsewhere). A job that was queued or running when the app closed returns as a **stopped** row with its saved percentage and byte count; **retry** resumes from the `.part` file. Completed and failed jobs are restored too, and clear-done/remove update the database immediately. A corrupt payload is skipped rather than discarding the whole history.
+
 ### Android
 
 Kotlin + Compose (Material 3), edge-to-edge, 48 dp touch targets, `ACTION_SEND` for links shared from a browser.
@@ -290,7 +293,7 @@ scripts/     build-android.ps1
 
 ```powershell
 cargo build --release          # target\release\ytdlp.exe + ytdlp-desktop.exe
-cargo test --workspace         # 653 tests (650 core, 3 CLI)
+cargo test --workspace         # 655 tests (651 core, 1 desktop, 3 CLI)
 ```
 
 Android:
@@ -320,7 +323,7 @@ Four workflows, one per platform, run on every push and pull request:
 
 On a tag such as `v0.3.0`, each workflow's release job downloads its packaged artifact and publishes it to the matching GitHub Release. A shared `concurrency` group serializes the four uploads, so they add assets to one release instead of racing to create it.
 
-Current release: [v0.3.1](https://github.com/Marin-Kitagawa/ytdlp-rs/releases/tag/v0.3.1) — 138 extractors, 653 tests, four platform assets.
+Current release: [v0.3.2](https://github.com/Marin-Kitagawa/ytdlp-rs/releases/tag/v0.3.2) — 138 extractors, 655 tests, four platform assets.
 
 To cut a release:
 
@@ -334,8 +337,9 @@ The Android asset is debug-signed on purpose: the repository does not ship a sig
 
 ## Verification
 
-- `cargo test --workspace` - **653 tests** (650 core, 3 CLI), no warnings, `cargo fmt --check` clean.
+- `cargo test --workspace` - **655 tests** (651 core, 1 desktop, 3 CLI), no warnings, `cargo fmt --check` clean.
 - Third extractor wave: 8 parallel batches, **58 new ports**, 57 live probes; 27 upstream targets skipped for Cloudflare, retired services, signing or JS rather than faked.
+- Persistence: a 6 MiB download killed at 832 KiB restored as a stopped row at 14%, with retry/remove, from `%APPDATA%\ytdlp-rs\history.db`.
 - CLI on live pages: extraction, format listing, selector fallback, and a 788,493-byte download.
 - Resume, against the same YouTube itag `394` (70.0 MiB):
   - interrupted at ~24 MiB, rerun resumed at **34.1% / 23.9 MiB** and finished at 73,403,376 bytes;
