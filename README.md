@@ -26,7 +26,8 @@ The mobile app therefore gets identical extraction, selection and download behav
 
 | Piece | State |
 | --- | --- |
-| `ytdlp-core` — model, `-f`/`-S` selectors, extractor registry, HLS/DASH, downloader, ffmpeg | done, 87 unit tests |
+| `ytdlp-core` — model, `-f`/`-S` selectors, extractor registry, HLS/DASH, downloader, ffmpeg | done, 128 unit tests |
+| Site extractors — 12 sites plus youtube/direct/generic | fixture-tested; Vimeo and YouTube verified live |
 | Download pipeline — resume, `.part`, retries, rate limit, concurrent fragments | verified end-to-end |
 | YouTube — InnerTube via visionOS + `visitorData`, ANDROID fallback, playlist browse | verified end-to-end |
 | HLS / DASH — parse, assemble, ordered concurrent fragments | verified live (585 MB, 4 workers) |
@@ -37,7 +38,13 @@ The mobile app therefore gets identical extraction, selection and download behav
 | `ytdlp-ffi` — JNI surface | builds for arm64-v8a and x86_64 |
 | Android app — Kotlin + Compose | APK builds and packages both ABIs |
 
-Release binaries (Windows, x86_64): `ytdlp.exe` 4.9 MB, `ytdlp-desktop.exe` 28.1 MB.
+Release binaries (Windows, x86_64): `ytdlp.exe` 5.7 MB, `ytdlp-desktop.exe` 28.6 MB.
+
+## Site coverage
+
+Fifteen extractors ship: `youtube`, `direct`, `vimeo`, `dailymotion`, `streamable`, `imgur`, `archive.org`, `peertube`, `bandcamp`, `rumble`, `bitchute`, `newgrounds`, `reddit`, `coub`, and the `generic` HTML/OpenGraph fallback. The twelve site ports are fixture-tested; YouTube and Vimeo were also exercised against live pages. Upstream has 941.
+
+`ytdlp --print-extractors` lists them in registry order.
 
 ## Quick start
 
@@ -218,19 +225,24 @@ cargo ndk -t arm64-v8a -t x86_64 -o android/app/src/main/jniLibs build --release
 cd android; ./gradlew assembleDebug
 ```
 
-Output: `android/app/build/outputs/apk/debug/app-debug.apk` — 36,771,802 bytes, `dev.ytdlprs`, minSdk 26, targetSdk 37, with `lib/arm64-v8a/libytdlp_rs.so` (6,016,448 B) and `lib/x86_64/libytdlp_rs.so` (6,102,056 B).
+Output: `android/app/build/outputs/apk/debug/app-debug.apk` — 37,924,058 bytes, `dev.ytdlprs`, minSdk 26, targetSdk 37, with `lib/arm64-v8a/libytdlp_rs.so` (6,584,728 B) and `lib/x86_64/libytdlp_rs.so` (6,697,256 B).
 
 The emulator on the build machine requires WHPX/AEHD (administrator + reboot), and no physical device was attached, so the APK has been built and inspected but not launched.
 
 ## Verification
 
-- `cargo test --workspace` — **35 tests** (32 core, 3 CLI), no warnings, `cargo fmt --check` clean.
+- `cargo test --workspace` — **131 tests** (128 core, 3 CLI), no warnings, `cargo fmt --check` clean.
 - CLI on live pages: extraction, format listing, selector fallback, and a 788,493-byte download.
 - Resume, against the same YouTube itag `394` (70.0 MiB):
   - interrupted at ~24 MiB, rerun resumed at **34.1% / 23.9 MiB** and finished at 73,403,376 bytes;
   - `--no-continue` restarted at **0.4%** with a part present;
   - `--no-part` wrote the target directly with **0** `.part` files;
   - a local HTTP server test asserts the real `Range: bytes=50000-` request and a byte-identical result.
+- HLS: the Apple bipbop master assembled **585,499,767 bytes** (1080p H.264) with `-N 4`.
+- DASH: the Sony test vector assembled 119,409,685 bytes, SHA-256-identical to the source representation (the source itself is not ffprobe-readable).
+- Playlist: three entries listed live from `Popular Music Videos`.
+- Post-processing: MP4 to MP3, 241,665 bytes, ffprobe reports `mp3`.
+- Sites: Vimeo returned four HLS/DASH formats live; its DRM streams are refused with explicit errors.
 - YouTube, `watch?v=4TqZZrLD6jI`:
   - 23 formats extracted, title/uploader/duration correct (02:49:24).
   - single video-only format: 73,403,376 bytes.
@@ -240,10 +252,10 @@ The emulator on the build machine requires WHPX/AEHD (administrator + reboot), a
 
 ## What is not ported
 
-- **939 extractors → 3.** No Vimeo, Twitch, SoundCloud, etc.
+- **941 extractors → 15.** No Twitch, SoundCloud, Instagram, TikTok, etc.
 - **No JavaScript runtime.** YouTube works through the visionOS/ANDROID clients; nsig deciphering, PO tokens and `--extractor-args` are absent.
-- HLS/DASH manifests are not enumerated; only direct HTTPS formats are exposed. No segment downloading.
-- No playlists, channels, subtitles, thumbnails-on-disk, metadata embedding, cookies, authentication, live streams or `--exec` hooks.
+- **HLS/DASH is VOD-only.** No AES-128/SAMPLE-AES, DRM, live or low-latency HLS, and HLS audio groups are not muxed.
+- No channels, `--playlist-items`, subtitles, chapters, SponsorBlock, browser cookies, netrc, `--exec` hooks or config files.
 - Android has not been run on a device here.
 
 The full capability matrix, with every known gap, is in [docs/PARITY.md](docs/PARITY.md).
