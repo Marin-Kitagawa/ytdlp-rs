@@ -63,7 +63,8 @@ if (-not (Test-Path $gradlew)) {
 
 Push-Location (Join-Path $root "android")
 try {
-    & $gradlew assembleDebug
+    $task = if ($Release) { "assembleRelease" } else { "assembleDebug" }
+    & $gradlew $task
 } finally {
     Pop-Location
 }
