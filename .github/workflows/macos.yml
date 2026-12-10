@@ -3,6 +3,7 @@ name: macOS
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -15,6 +16,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'dev' }}
 
 jobs:
   build:
@@ -35,11 +37,37 @@ jobs:
       - name: Build release CLI and desktop
         run: cargo build --release -p ytdlp-cli -p ytdlp-desktop
 
-      - name: Upload binaries
+      - name: Package
+        run: |
+          mkdir -p dist
+          tar -C target/release -czf "dist/ytdlp-${VERSION}-macos-arm64.tar.gz" ytdlp ytdlp-desktop
+
+      - name: Upload CI artifact
         uses: actions/upload-artifact@v4
         with:
           name: ytdlp-macos-arm64
-          path: |
-            target/release/ytdlp
-            target/release/ytdlp-desktop
+          path: dist/*
           if-no-files-found: error
+
+  release:
+    name: Publish macOS asset
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: release-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ytdlp-macos-arm64
+          path: dist
+
+      - name: Publish to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          fail_on_unmatched_files: true
+          generate_release_notes: true
