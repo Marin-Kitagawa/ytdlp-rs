@@ -26,10 +26,13 @@ The mobile app therefore gets identical extraction, selection and download behav
 
 | Piece | State |
 | --- | --- |
-| `ytdlp-core` — model, `-f` selector, extractor registry, downloader, ffmpeg merge | done, 32 unit tests |
-| Download pipeline — resume, `.part`, retries, rate limit, ranged HTTP | verified end-to-end |
-| YouTube — InnerTube via visionOS + `visitorData`, ANDROID fallback, ranged media download | verified end-to-end |
-| `ytdlp` CLI — `-F`, `-J`, `-f`, `-o`, resume flags, `--simulate`, `--print-extractors` | verified on live URLs, 3 CLI tests |
+| `ytdlp-core` — model, `-f`/`-S` selectors, extractor registry, HLS/DASH, downloader, ffmpeg | done, 87 unit tests |
+| Download pipeline — resume, `.part`, retries, rate limit, concurrent fragments | verified end-to-end |
+| YouTube — InnerTube via visionOS + `visitorData`, ANDROID fallback, playlist browse | verified end-to-end |
+| HLS / DASH — parse, assemble, ordered concurrent fragments | verified live (585 MB, 4 workers) |
+| Post-processing — extract audio, remux, recode, embed thumbnail/metadata | verified end-to-end |
+| Network — Netscape cookies, proxy, User-Agent, Referer | implemented with offline tests |
+| `ytdlp` CLI — extraction, selection, playlists, batch, download, postprocess | verified on live URLs, 3 CLI tests |
 | `ytdlp-desktop` — GPUI Kit app | built, run, GUI download verified through the accessibility tree |
 | `ytdlp-ffi` — JNI surface | builds for arm64-v8a and x86_64 |
 | Android app — Kotlin + Compose | APK builds and packages both ABIs |
@@ -52,6 +55,14 @@ ytdlp -o "D:/Media/" -f "bv*+ba/b" "<URL>"
 # force a restart, or cap the transfer at 2 MB/s
 ytdlp --no-continue -f 394 "<URL>"
 ytdlp -r 2M -f 394 "<URL>"
+
+# HLS/DASH with four fragment workers
+ytdlp -N 4 "<URL-or-manifest>"
+
+# extract audio, batches, playlists
+ytdlp -x --audio-format mp3 "<URL>"
+ytdlp -a urls.txt
+ytdlp --flat-playlist --playlist-end 10 "<playlist URL>"
 
 # JSON info dict, same shape as yt-dlp's -J
 ytdlp -J "<URL>"
@@ -124,6 +135,26 @@ Downloads follow yt-dlp's resume model:
 - Output templates: `%(title)s`, `%(id)s`, `%(uploader)s`, `%(duration)s`, `%(format_id)s`, `%(ext)s`, `%(webpage_url)s`, sanitised per platform.
 
 The full comparison against upstream — including what is still missing — is in [docs/PARITY.md](docs/PARITY.md).
+
+### HLS, DASH and concurrency
+
+Manifest formats are detected by protocol or by an `.m3u8`/`.mpd` path:
+
+- HLS master/media playlists (`EXTINF`, `EXT-X-MAP`, `EXT-X-BYTERANGE`) and DASH `SegmentTemplate`/`SegmentList`/`SegmentBase` with `BaseURL` inheritance are parsed locally.
+- Fragments are fetched by `-N` workers, retried per fragment (`--fragment-retries`), and written strictly in playlist order into `<file>.part`.
+- AES-128 HLS, DRM, live/dynamic MPD and low-latency HLS fail with explicit errors instead of producing a corrupt file.
+
+### Post-processing
+
+`-x/--audio-format`, `--remux-video`, `--recode-video`, `--embed-thumbnail`, `--embed-metadata` and `-k/--keep-video` run through ffmpeg after download. Thumbnails come from extractor metadata and are attached with stream copy. Subtitles, chapters and SponsorBlock are not implemented.
+
+### Playlists and batch input
+
+`--flat-playlist` lists entries without resolving videos, `--playlist-end N` limits the list, and `-a/--batch-file` reads one URL per line (`#` comments). A playlist without `--flat-playlist` downloads each entry through the normal extract/select/download path.
+
+### Network
+
+`--cookies <cookies.txt>` (Netscape format), `--proxy`, `--user-agent` and `--referer` apply to extraction requests. Browser cookie extraction, netrc and per-site credentials are not implemented.
 
 ### Desktop UI
 

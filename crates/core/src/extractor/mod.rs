@@ -1,5 +1,6 @@
 pub mod direct;
 pub mod generic;
+pub mod sites;
 pub mod youtube;
 
 use std::sync::{Arc, Mutex};
@@ -13,6 +14,7 @@ use crate::Error;
 
 pub use direct::DirectExtractor;
 pub use generic::GenericExtractor;
+pub use sites::all as site_extractors;
 pub use youtube::YoutubeExtractor;
 
 pub struct Ctx {
@@ -102,11 +104,12 @@ pub trait Extractor: Send + Sync {
 }
 
 static EXTRACTORS: Lazy<Vec<Box<dyn Extractor>>> = Lazy::new(|| {
-    vec![
-        Box::new(YoutubeExtractor),
-        Box::new(DirectExtractor),
-        Box::new(GenericExtractor),
-    ]
+    let mut list: Vec<Box<dyn Extractor>> =
+        vec![Box::new(YoutubeExtractor), Box::new(DirectExtractor)];
+    // Site-specific extractors beat the generic HTML fallback.
+    list.extend(site_extractors());
+    list.push(Box::new(GenericExtractor));
+    list
 });
 
 pub fn registry_keys() -> Vec<&'static str> {

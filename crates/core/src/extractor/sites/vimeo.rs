@@ -139,10 +139,36 @@ pub fn parse_config(config: &Value, fallback_id: &str, webpage_url: &str) -> Res
         });
     }
 
+    // HLS/DASH manifests: the player exposes them under files.{hls,dash}.cdns.
+    // The downloader assembles segments, so they are real usable formats now.
+    for (kind, protocol) in [("hls", "m3u8_native"), ("dash", "http_dash_segments")] {
+        let node = at(video, &["files", kind]).or_else(|| at(config, &["request", "files", kind]));
+        let Some(cdns) = node
+            .and_then(|node| node.get("cdns"))
+            .and_then(Value::as_object)
+        else {
+            continue;
+        };
+        for (cdn, entry) in cdns {
+            let Some(url) = text_at(entry, &["url"]) else {
+                continue;
+            };
+            formats.push(Format {
+                format_id: format!("{kind}-{cdn}"),
+                url,
+                ext: "mp4".into(),
+                protocol: protocol.into(),
+                // The manifest itself declares codecs per variant.
+                vcodec: None,
+                acodec: None,
+                ..Default::default()
+            });
+        }
+    }
+
     if formats.is_empty() {
         return Err(Error::NoMedia(format!(
-            "Vimeo video {fallback_id} has no progressive files; only HLS/DASH manifests \
-             are exposed by the player, and this engine does not enumerate manifests"
+            "Vimeo video {fallback_id} exposes neither progressive files nor HLS/DASH manifests"
         )));
     }
 
@@ -244,9 +270,13 @@ mod tests {
     }
 
     #[test]
-    fn hls_only_config_is_an_explicit_error() {
-        let config: Value = serde_json::from_str(r#"{"video":{"id":1,"files":{}}}"#).unwrap();
-        let err = parse_config(&config, "1", "https://vimeo.com/1").unwrap_err();
-        assert!(err.to_string().contains("progressive"));
+    fn hls_only_config_yields_a_manifest_format() {
+        let config: Value = serde_json::from_str(
+            r#"{"video":{"id":1,"files":{"progressive":[],"hls":{"cdns":{"akfire":{"url":"https://cdn.test/master.m3u8"}}}}}}"#,
+        )
+        .unwrap();
+        let info = parse_config(&config, "1", "https://vimeo.com/1").expect("hls format");
+        assert_eq!(info.formats.len(), 1);
+        assert_eq!(info.formats[0].protocol, "m3u8_native");
     }
 }
