@@ -13,6 +13,7 @@ pub mod manifest;
 pub mod model;
 pub mod playlist;
 pub mod postprocess;
+pub mod queue;
 pub mod selector;
 
 pub use extractor::{extract, Ctx, Extractor};

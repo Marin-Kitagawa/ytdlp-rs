@@ -9,6 +9,7 @@ use ytdlp_core::download::{self, DEFAULT_TEMPLATE};
 use ytdlp_core::model::human_bytes;
 use ytdlp_core::playlist::{extract_playlist_with, is_playlist_url, read_batch_file};
 use ytdlp_core::postprocess::{self, MediaMetadata, PostProcessOptions};
+use ytdlp_core::queue::{DownloadQueue, JobState};
 use ytdlp_core::{
     extractor::extract_with, resolve, resolve_sorted, Ctx, Info, SelectError, Selection,
     DEFAULT_SELECTOR,
@@ -64,6 +65,10 @@ struct Cli {
     /// Retries for transient HTTP failures
     #[arg(short = 'R', long, default_value_t = 10)]
     retries: u32,
+
+    /// Parallel downloads for batch/playlist URLs
+    #[arg(short = 'j', long = "jobs", default_value_t = 1)]
+    jobs: usize,
 
     /// Rate limit, e.g. 500K or 4M
     #[arg(short = 'r', long = "limit-rate", value_parser = parse_rate)]
@@ -188,6 +193,10 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         return Err("a URL or -a/--batch-file is required (see --help)".into());
     }
 
+    if cli.jobs > 1 && !cli.flat_playlist && !cli.dump_json && !cli.list_formats && !cli.simulate {
+        return run_queue(&cli, &ctx, &urls);
+    }
+
     let total = urls.len();
     let mut failures = 0usize;
     for (index, url) in urls.iter().enumerate() {
@@ -203,6 +212,111 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         return Err(format!("{failures} of {total} URL(s) failed").into());
     }
     Ok(())
+}
+
+fn download_options(cli: &Cli) -> download::DownloadOptions {
+    download::DownloadOptions {
+        resume: cli.continue_flag || !cli.no_continue,
+        part: cli.part_flag || !cli.no_part,
+        retries: cli.retries,
+        limit_rate: cli.limit_rate,
+        concurrent_fragments: cli.concurrent_fragments,
+        fragment_retries: cli.fragment_retries,
+    }
+}
+
+fn run_queue(cli: &Cli, ctx: &Ctx, urls: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let (out_dir, template) = destination(cli.output.clone());
+    let options = download_options(cli);
+    let queue = DownloadQueue::new(cli.jobs);
+    let mut prepared = 0usize;
+
+    for url in urls {
+        let targets: Vec<String> = if is_playlist_url(url) {
+            match extract_playlist_with(ctx, url, cli.playlist_end) {
+                Ok(playlist) => {
+                    println!(
+                        "{}  [{}]  {} entries",
+                        playlist.title,
+                        playlist.id,
+                        playlist.entries.len()
+                    );
+                    playlist
+                        .entries
+                        .into_iter()
+                        .map(|entry| entry.url)
+                        .collect()
+                }
+                Err(error) => {
+                    eprintln!("error: {error}");
+                    continue;
+                }
+            }
+        } else {
+            vec![url.clone()]
+        };
+
+        for target in targets {
+            match prepare_job(cli, ctx, &target) {
+                Ok((info, selection)) => {
+                    queue.enqueue(
+                        info,
+                        selection,
+                        out_dir.clone(),
+                        template.clone(),
+                        options.clone(),
+                    );
+                    prepared += 1;
+                }
+                Err(error) => eprintln!("error: {error}"),
+            }
+        }
+    }
+
+    if prepared == 0 {
+        return Err("no jobs were prepared".into());
+    }
+    eprintln!(
+        "queued {prepared} job(s), {} at a time",
+        queue.max_parallel()
+    );
+
+    loop {
+        let snapshots = queue.snapshot();
+        if !snapshots.iter().any(|job| job.state.is_active()) {
+            let mut failed = 0usize;
+            for job in &snapshots {
+                match &job.state {
+                    JobState::Done(path) => println!("saved: {}", path.display()),
+                    JobState::Failed(error) => {
+                        eprintln!("error: {} - {error}", job.title);
+                        failed += 1;
+                    }
+                    _ => {}
+                }
+            }
+            if failed > 0 {
+                return Err(format!("{failed} job(s) failed").into());
+            }
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    Ok(())
+}
+
+fn prepare_job(
+    cli: &Cli,
+    ctx: &Ctx,
+    url: &str,
+) -> Result<(Info, Selection), Box<dyn std::error::Error>> {
+    let info = extract_with(ctx, url)?;
+    let selection = match cli.format_sort.as_deref() {
+        Some(sort) => resolve_sorted(&info, &cli.format, sort)?,
+        None => resolve(&info, &cli.format)?,
+    };
+    println!("{}  [{}]  -> {}", info.title, info.id, selection.format_id);
+    Ok((info, selection))
 }
 
 fn process_url(cli: &Cli, ctx: &Ctx, url: &str) -> Result<(), Box<dyn std::error::Error>> {

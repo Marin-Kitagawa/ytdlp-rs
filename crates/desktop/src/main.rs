@@ -1,11 +1,11 @@
-//! GPUI Kit desktop surface for ytdlp-rs.
+//! GPUI Kit desktop surface: a download manager.
 //!
-//! Design: see DESIGN.md — Operate mode, dark instrument panel, one signal
-//! green accent. All extraction and downloads run off the UI thread; the view
-//! is a projection of state, never a place where work happens.
+//! One queue, a bounded number of parallel jobs, per-job resume through the
+//! core's `.part` handling. Adding a link opens a modal: fetch formats, pin one
+//! (or type a selector), then enqueue.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -16,8 +16,10 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::{FluentBuilder as _, StatefulInteractiveElement as _};
 use gpui_kit::*;
 
+use ytdlp_core::download::{DownloadOptions, DEFAULT_TEMPLATE};
 use ytdlp_core::model::human_bytes;
-use ytdlp_core::{download, resolve, Format, Info, Selection, DEFAULT_SELECTOR};
+use ytdlp_core::queue::{DownloadQueue, JobSnapshot, JobState};
+use ytdlp_core::{resolve, Format, Info, Selection, DEFAULT_SELECTOR};
 
 const BG: u32 = 0x0B1220;
 const SURFACE: u32 = 0x0F1728;
@@ -26,30 +28,10 @@ const BORDER: u32 = 0x2A3548;
 const FG: u32 = 0xE8EEF7;
 const MUTED: u32 = 0x94A3B8;
 const ACCENT: u32 = 0x22C55E;
-const WARN: u32 = 0xF59E0B;
 const DANGER: u32 = 0xEF4444;
 
 const UI_FONT: &str = "Segoe UI Variable Text";
 const MONO_FONT: &str = "FiraCode Nerd Font";
-
-#[derive(Default)]
-struct ProgressState {
-    label: String,
-    done: u64,
-    total: Option<u64>,
-    finished: bool,
-    saved: Option<String>,
-    error: Option<String>,
-}
-
-impl ProgressState {
-    fn percent(&self) -> f32 {
-        match self.total {
-            Some(total) if total > 0 => (self.done as f32 / total as f32 * 100.0).min(100.0),
-            _ => 0.0,
-        }
-    }
-}
 
 struct App {
     url: Entity<InputState>,
@@ -60,7 +42,9 @@ struct App {
     selection: Option<Selection>,
     error: Option<String>,
     busy: bool,
-    progress: Arc<Mutex<ProgressState>>,
+    modal_open: bool,
+    ticker: bool,
+    queue: Arc<DownloadQueue>,
     output_dir: PathBuf,
     _subs: Vec<Subscription>,
 }
@@ -75,33 +59,31 @@ fn downloads_dir() -> PathBuf {
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
+fn codecs_label(format: &Format) -> String {
+    format.codecs_label()
+}
+
 impl App {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        // `YTDLP_RS_URL=... ytdlp-desktop` lets the CLI / shell hand a URL
-        // straight to the GUI and start extracting immediately.
-        let initial_url = std::env::var("YTDLP_RS_URL")
-            .ok()
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty());
-
-        let url = cx.new(|cx| {
-            let state =
-                InputState::new(window, cx).placeholder("Paste a video, audio, or page URL");
-            match initial_url.clone() {
-                Some(value) => state.default_value(value),
-                None => state,
-            }
-        });
+        let url = cx
+            .new(|cx| InputState::new(window, cx).placeholder("Paste a video, audio, or page URL"));
         let selector = cx.new(|cx| InputState::new(window, cx).placeholder(DEFAULT_SELECTOR));
 
         let subs = vec![cx.subscribe_in(&selector, window, {
             move |this: &mut Self, _, event: &InputEvent, _window, cx| {
                 if matches!(event, InputEvent::Change) {
+                    // Typing a selector overrides a pinned row.
+                    this.pinned = None;
                     this.recompute(cx);
                     cx.notify();
                 }
             }
         })];
+
+        let initial_url = std::env::var("YTDLP_RS_URL")
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
 
         let mut app = Self {
             url,
@@ -112,12 +94,20 @@ impl App {
             selection: None,
             error: None,
             busy: false,
-            progress: Arc::new(Mutex::new(ProgressState::default())),
+            modal_open: false,
+            ticker: false,
+            queue: Arc::new(DownloadQueue::new(2)),
             output_dir: downloads_dir(),
             _subs: subs,
         };
 
-        if initial_url.is_some() {
+        if let Some(value) = initial_url {
+            app.modal_open = true;
+            app.url = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("Paste a video, audio, or page URL")
+                    .default_value(value.clone())
+            });
             app.fetch(window, cx);
         }
 
@@ -137,7 +127,10 @@ impl App {
         let Some(info) = &self.info else {
             return;
         };
-        let selector = self.selector_text(cx);
+        let selector = match self.pinned.and_then(|index| self.formats.get(index)) {
+            Some(format) => format.format_id.clone(),
+            None => self.selector_text(cx),
+        };
         match resolve(info, &selector) {
             Ok(selection) => {
                 self.selection = Some(selection);
@@ -150,6 +143,27 @@ impl App {
                 self.error = Some(err.to_string());
             }
         }
+    }
+
+    fn open_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.modal_open = true;
+        self.info = None;
+        self.formats.clear();
+        self.pinned = None;
+        self.selection = None;
+        self.error = None;
+        self.busy = false;
+        self.url = cx
+            .new(|cx| InputState::new(window, cx).placeholder("Paste a video, audio, or page URL"));
+        let handle = self.url.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    fn close_modal(&mut self, cx: &mut Context<Self>) {
+        self.modal_open = false;
+        self.busy = false;
+        cx.notify();
     }
 
     fn fetch(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -165,7 +179,6 @@ impl App {
         self.formats.clear();
         self.pinned = None;
         self.selection = None;
-        *self.progress.lock().expect("progress lock") = ProgressState::default();
         cx.notify();
 
         cx.spawn(async move |this, cx| {
@@ -193,71 +206,46 @@ impl App {
         .detach();
     }
 
-    fn download(&mut self, cx: &mut Context<Self>) {
+    fn enqueue(&mut self, cx: &mut Context<Self>) {
         let (Some(info), Some(selection)) = (self.info.clone(), self.selection.clone()) else {
-            self.error = Some("Nothing selected to download.".to_string());
+            self.error = Some("Pick a format first.".to_string());
             cx.notify();
             return;
         };
-
-        self.busy = true;
+        self.queue.enqueue(
+            info,
+            selection,
+            self.output_dir.clone(),
+            DEFAULT_TEMPLATE.to_string(),
+            DownloadOptions::default(),
+        );
+        self.modal_open = false;
+        self.info = None;
+        self.formats.clear();
+        self.pinned = None;
+        self.selection = None;
         self.error = None;
-        *self.progress.lock().expect("progress lock") = ProgressState::default();
+        self.start_ticker(cx);
         cx.notify();
+    }
 
-        let progress = self.progress.clone();
-        let dir = self.output_dir.clone();
-        let template = download::DEFAULT_TEMPLATE.to_string();
-
-        cx.spawn(async move |this, cx| {
-            cx.background_spawn(async move {
-                let result = download::download_selection(
-                    &selection,
-                    &info,
-                    &dir,
-                    &template,
-                    &download::DownloadOptions::default(),
-                    &mut |label, done, total| {
-                        if let Ok(mut state) = progress.lock() {
-                            state.label = label.to_string();
-                            state.done = done;
-                            state.total = total;
-                        }
-                    },
-                );
-                if let Ok(mut state) = progress.lock() {
-                    state.finished = true;
-                    match result {
-                        Ok(path) => state.saved = Some(path.display().to_string()),
-                        Err(err) => state.error = Some(err.to_string()),
-                    }
-                }
-            })
-            .await;
-
-            if let Some(this) = this.upgrade() {
-                let _ = this.update(cx, |this, cx| {
-                    this.busy = false;
-                    if let Ok(state) = this.progress.lock() {
-                        if let Some(err) = &state.error {
-                            this.error = Some(err.clone());
-                        }
-                    }
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-
-        // Keep the progress bar moving while the blocking download runs.
+    fn start_ticker(&mut self, cx: &mut Context<Self>) {
+        if self.ticker {
+            return;
+        }
+        self.ticker = true;
         cx.spawn(async move |this, cx| loop {
             cx.background_executor()
-                .timer(Duration::from_millis(140))
+                .timer(Duration::from_millis(200))
                 .await;
             let Some(this) = this.upgrade() else { break };
             let keep_going = this.update(cx, |this, cx| {
                 cx.notify();
-                this.busy
+                let active = this.queue.has_active();
+                if !active {
+                    this.ticker = false;
+                }
+                active
             });
             if !keep_going {
                 break;
@@ -266,33 +254,28 @@ impl App {
         .detach();
     }
 
-    fn status_text(&self) -> (&'static str, u32) {
-        if self.error.is_some() {
-            return ("error", DANGER);
-        }
-        let progress = self.progress.lock().ok();
-        if self.busy {
-            if progress.as_ref().map(|p| p.done > 0).unwrap_or(false) {
-                return ("downloading", ACCENT);
-            }
-            return ("working", WARN);
-        }
-        if let Some(p) = progress.as_ref() {
-            if p.saved.is_some() {
-                return ("saved", ACCENT);
-            }
-        }
-        if self.info.is_some() {
-            ("ready", ACCENT)
-        } else {
-            ("idle", MUTED)
-        }
+    fn adjust_parallel(&mut self, delta: i64, cx: &mut Context<Self>) {
+        let current = self.queue.max_parallel() as i64;
+        let next = (current + delta).clamp(1, 8) as usize;
+        self.queue.set_max_parallel(next);
+        cx.notify();
+    }
+
+    fn clear_finished(&mut self, cx: &mut Context<Self>) {
+        self.queue.clear_finished();
+        cx.notify();
     }
 }
 
 impl Render for App {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let title = self.info.as_ref().map(|info| self.title_strip(info));
+        let snapshots = self.queue.snapshot();
+        let modal = if self.modal_open {
+            Some(self.modal(cx))
+        } else {
+            None
+        };
+
         div()
             .size_full()
             .flex()
@@ -301,54 +284,25 @@ impl Render for App {
             .text_color(rgb(FG))
             .font_family(UI_FONT)
             .text_size(px(13.))
-            .child(self.header())
-            .child(self.command_bar(cx))
-            .child(div().when_some(title, |this, strip| this.child(strip)))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(self.formats_panel(cx))
-                    .child(self.side_panel(cx)),
-            )
-            .child(self.status_bar())
+            .child(self.header(&snapshots))
+            .child(self.toolbar(cx))
+            .child(self.queue_panel(&snapshots))
+            .child(self.status_bar(&snapshots))
+            .when_some(modal, |this, modal| this.child(modal))
     }
 }
 
 impl App {
-    fn title_strip(&self, info: &Info) -> impl IntoElement {
-        let meta = format!(
-            "{} · {} · {} formats",
-            info.uploader
-                .clone()
-                .unwrap_or_else(|| info.extractor_key.clone()),
-            info.duration_label().unwrap_or_else(|| "-".to_string()),
-            info.formats.len()
-        );
-        div()
-            .px_4()
-            .py_2()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .bg(rgb(SURFACE))
-            .border_b_1()
-            .border_color(rgb(BORDER))
-            .child(
-                div()
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .overflow_hidden()
-                    .child(info.title.clone()),
-            )
-            .child(div().text_size(px(11.)).text_color(rgb(MUTED)).child(meta))
-    }
-}
+    fn header(&self, snapshots: &[JobSnapshot]) -> impl IntoElement {
+        let active = snapshots.iter().filter(|job| job.state.is_active()).count();
+        let (label, color) = if active > 0 {
+            (format!("{active} active"), ACCENT)
+        } else if snapshots.is_empty() {
+            ("idle".to_string(), MUTED)
+        } else {
+            ("queue idle".to_string(), MUTED)
+        };
 
-impl App {
-    fn header(&self) -> impl IntoElement {
-        let (label, color) = self.status_text();
         div()
             .h(px(54.))
             .px_4()
@@ -381,7 +335,7 @@ impl App {
                             .ml_3()
                             .text_size(px(12.))
                             .text_color(rgb(MUTED))
-                            .child("Rust extraction engine · vertical slice"),
+                            .child("download manager"),
                     ),
             )
             .child(
@@ -394,7 +348,8 @@ impl App {
             )
     }
 
-    fn command_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let parallel = self.queue.max_parallel();
         div()
             .px_4()
             .py_3()
@@ -404,21 +359,54 @@ impl App {
             .bg(rgb(SURFACE))
             .border_b_1()
             .border_color(rgb(BORDER))
-            .child(div().flex_1().min_w_0().child(Input::new(&self.url)))
             .child(
-                Button::new("fetch")
-                    .label("Fetch")
+                Button::new("add-download")
+                    .label("Add download")
                     .success()
                     .bg(rgb(ACCENT))
                     .text_color(rgb(BG))
-                    .loading(self.busy && self.formats.is_empty())
-                    .on_click(cx.listener(|this, _, window, cx| this.fetch(window, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.open_modal(window, cx))),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(rgb(MUTED))
+                    .child("PARALLEL"),
+            )
+            .child(
+                Button::new("parallel-less")
+                    .label("-")
+                    .compact()
+                    .on_click(cx.listener(|this, _, _, cx| this.adjust_parallel(-1, cx))),
+            )
+            .child(
+                div()
+                    .w(px(22.))
+                    .flex()
+                    .justify_center()
+                    .font_family(MONO_FONT)
+                    .text_size(px(13.))
+                    .child(parallel.to_string()),
+            )
+            .child(
+                Button::new("parallel-more")
+                    .label("+")
+                    .compact()
+                    .on_click(cx.listener(|this, _, _, cx| this.adjust_parallel(1, cx))),
+            )
+            .child(
+                Button::new("clear-finished")
+                    .label("Clear finished")
+                    .ghost()
+                    .compact()
+                    .on_click(cx.listener(|this, _, _, cx| this.clear_finished(cx))),
             )
     }
 
-    fn formats_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn queue_panel(&self, snapshots: &[JobSnapshot]) -> impl IntoElement {
         let mut list = div().flex().flex_col();
-        if self.formats.is_empty() {
+        if snapshots.is_empty() {
             list = list.child(
                 div()
                     .p_5()
@@ -429,20 +417,181 @@ impl App {
                         div()
                             .text_size(px(13.))
                             .text_color(rgb(FG))
-                            .child("Paste a URL and press Fetch."),
+                            .child("No downloads yet."),
                     )
                     .child(
                         div()
                             .text_size(px(12.))
                             .text_color(rgb(MUTED))
-                            .child("Format IDs, codecs and sizes appear here. The selector on the right is live — edit it to see what merges before any bytes move."),
+                            .child("Add a link, choose a format, and it joins the queue. Interrupted jobs resume from their .part file."),
                     ),
+            );
+        } else {
+            for job in snapshots {
+                list = list.child(self.queue_row(job));
+            }
+        }
+
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .h(px(30.))
+                    .px_4()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .bg(rgb(SURFACE))
+                    .border_b_1()
+                    .border_color(rgb(BORDER))
+                    .text_size(px(11.))
+                    .text_color(rgb(MUTED))
+                    .child(div().flex_1().child("QUEUE"))
+                    .child(div().w(px(220.)).child("PROGRESS"))
+                    .child(div().w(px(70.)).child("STATE")),
+            )
+            .child(
+                div()
+                    .id("queue-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(list),
+            )
+    }
+
+    fn queue_row(&self, job: &JobSnapshot) -> impl IntoElement {
+        let (state_color, state_label) = match &job.state {
+            JobState::Queued => (MUTED, "queued".to_string()),
+            JobState::Running => (ACCENT, "downloading".to_string()),
+            JobState::Done(_) => (ACCENT, "done".to_string()),
+            JobState::Failed(_) => (DANGER, "failed".to_string()),
+        };
+        let percent = match &job.state {
+            JobState::Done(_) => 100.0,
+            _ => job.percent(),
+        };
+        let bytes = match job.total {
+            Some(total) => format!("{} / {}", human_bytes(job.done), human_bytes(total)),
+            None if job.done > 0 => human_bytes(job.done),
+            None => String::new(),
+        };
+        let detail = match &job.state {
+            JobState::Failed(error) => error.clone(),
+            JobState::Done(path) => path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("saved")
+                .to_string(),
+            _ => bytes.clone(),
+        };
+
+        div()
+            .id(("job", job.id as usize))
+            .px_4()
+            .py_3()
+            .flex()
+            .items_center()
+            .gap_3()
+            .border_b_1()
+            .border_color(rgb(0x18213A))
+            .child(div().size(px(7.)).rounded_full().bg(rgb(state_color)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .text_color(rgb(FG))
+                            .overflow_hidden()
+                            .child(job.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .font_family(MONO_FONT)
+                            .text_size(px(10.))
+                            .text_color(rgb(if matches!(job.state, JobState::Failed(_)) {
+                                DANGER
+                            } else {
+                                MUTED
+                            }))
+                            .overflow_hidden()
+                            .child(format!("{} · {}", job.format_id, detail)),
+                    ),
+            )
+            .child(
+                div().w(px(220.)).child(
+                    Progress::new(SharedString::from(format!("job-{}", job.id)))
+                        .value(percent)
+                        .color(rgb(state_color)),
+                ),
+            )
+            .child(
+                div()
+                    .w(px(70.))
+                    .flex()
+                    .justify_end()
+                    .text_size(px(11.))
+                    .text_color(rgb(state_color))
+                    .child(state_label),
+            )
+    }
+
+    fn status_bar(&self, snapshots: &[JobSnapshot]) -> impl IntoElement {
+        let active = snapshots.iter().filter(|job| job.state.is_active()).count();
+        let done = snapshots
+            .iter()
+            .filter(|job| matches!(job.state, JobState::Done(_)))
+            .count();
+        div()
+            .h(px(30.))
+            .px_4()
+            .flex()
+            .items_center()
+            .gap_3()
+            .border_t_1()
+            .border_color(rgb(BORDER))
+            .bg(rgb(SURFACE))
+            .text_size(px(11.))
+            .text_color(rgb(MUTED))
+            .child(
+                div()
+                    .flex_1()
+                    .overflow_hidden()
+                    .child(format!("Saves to {}", self.output_dir.display())),
+            )
+            .child(div().child(format!("{active} active · {done} done")))
+    }
+
+    fn modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let summary = self
+            .selection
+            .as_ref()
+            .map(|selection| selection.summary())
+            .unwrap_or_else(|| "No matching format".to_string());
+        let can_add = self.selection.is_some() && !self.busy;
+
+        let mut rows = div().flex().flex_col();
+        if self.formats.is_empty() {
+            rows = rows.child(
+                div()
+                    .p_4()
+                    .text_size(px(12.))
+                    .text_color(rgb(MUTED))
+                    .child("Fetch a URL to list its formats."),
             );
         } else {
             for (index, format) in self.formats.iter().enumerate() {
                 let pinned = self.pinned == Some(index);
                 let mut row = div()
-                    .id(("format", index))
+                    .id(("modal-format", index))
                     .h(px(34.))
                     .px_3()
                     .flex()
@@ -450,9 +599,11 @@ impl App {
                     .gap_3()
                     .border_b_1()
                     .border_color(rgb(0x18213A))
+                    .cursor_pointer()
                     .hover(|style| style.bg(rgb(0x16203A)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.pinned = Some(index);
+                        this.recompute(cx);
                         cx.notify();
                     }))
                     .child(
@@ -477,7 +628,7 @@ impl App {
                             .font_family(MONO_FONT)
                             .text_size(px(11.))
                             .text_color(rgb(MUTED))
-                            .child(format.codecs_label()),
+                            .child(codecs_label(format)),
                     )
                     .child(
                         div()
@@ -504,247 +655,134 @@ impl App {
                 if pinned {
                     row = row.bg(rgb(RAISED)).border_l_2().border_color(rgb(ACCENT));
                 }
-                list = list.child(row);
+                rows = rows.child(row);
             }
         }
 
         div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .border_r_1()
-            .border_color(rgb(BORDER))
-            .child(
-                div()
-                    .h(px(30.))
-                    .px_3()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .bg(rgb(SURFACE))
-                    .border_b_1()
-                    .border_color(rgb(BORDER))
-                    .text_size(px(11.))
-                    .text_color(rgb(MUTED))
-                    .child(div().w(px(46.)).child("ID"))
-                    .child(div().w(px(118.)).child("QUALITY"))
-                    .child(div().flex_1().child("CODECS"))
-                    .child(div().w(px(82.)).child("SIZE"))
-                    .child(div().w(px(34.)).child("EXT")),
-            )
-            .child(
-                div()
-                    .id("format-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(list),
-            )
-    }
-
-    fn side_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let summary = self
-            .selection
-            .as_ref()
-            .map(|selection| selection.format_id.clone())
-            .unwrap_or_else(|| "No matching format".to_string());
-        let total = self
-            .selection
-            .as_ref()
-            .and_then(|selection| selection.total_bytes())
-            .map(human_bytes)
-            .unwrap_or_else(|| "unknown".to_string());
-        let container = self
-            .selection
-            .as_ref()
-            .map(|selection| {
-                if selection.requires_merge {
-                    download::merge_ext(selection)
-                } else {
-                    selection.container_ext()
-                }
-            })
-            .unwrap_or_else(|| "-".to_string());
-        let can_download = self.selection.is_some() && !self.busy;
-        let merge_note = self
-            .selection
-            .as_ref()
-            .map(|selection| selection.requires_merge)
-            .unwrap_or(false);
-        let preview_name = match (&self.info, &self.selection) {
-            (Some(info), Some(selection)) => {
-                let synthetic = Format {
-                    ext: download::merge_ext(selection),
-                    ..Default::default()
-                };
-                let format = if selection.requires_merge {
-                    Some(&synthetic)
-                } else {
-                    selection.video.as_ref().or(selection.audio.as_ref())
-                };
-                download::render_template(download::DEFAULT_TEMPLATE, info, format)
-            }
-            _ => "-".to_string(),
-        };
-        let preview_name = if preview_name.chars().count() > 46 {
-            let tail: String = preview_name
-                .chars()
-                .skip(preview_name.chars().count() - 43)
-                .collect();
-            format!("…{tail}")
-        } else {
-            preview_name
-        };
-
-        div()
-            .w(px(340.))
-            .p_4()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .bg(rgb(SURFACE))
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(rgb(MUTED))
-                    .child("SELECTION"),
-            )
-            .child(
-                div()
-                    .font_family(MONO_FONT)
-                    .text_size(px(12.))
-                    .text_color(rgb(FG))
-                    .child(summary),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap_4()
-                    .child(self.stat("CONTAINER", &container))
-                    .child(self.stat("TOTAL", &total)),
-            )
-            .when(merge_note, |this| {
-                this.child(
-                    div()
-                        .mt_1()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .bg(rgb(0x2A2410))
-                        .text_size(px(11.))
-                        .text_color(rgb(WARN))
-                        .child("MERGE REQUIRED · ffmpeg joins the streams"),
-                )
-            })
-            .child(div().h(px(1.)).bg(rgb(BORDER)).my_1())
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(rgb(MUTED))
-                    .child("FORMAT SELECTOR"),
-            )
-            .child(
-                div()
-                    .font_family(MONO_FONT)
-                    .child(Input::new(&self.selector)),
-            )
-            .when_some(self.error.clone(), |this, error| {
-                this.child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(rgb(DANGER))
-                        .child(error),
-                )
-            })
-            .child(div().flex_1())
-            .child(div().h(px(1.)).bg(rgb(BORDER)))
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(rgb(MUTED))
-                    .child("OUTPUT FILE"),
-            )
-            .child(
-                div()
-                    .font_family(MONO_FONT)
-                    .text_size(px(11.))
-                    .text_color(rgb(FG))
-                    .max_h(px(16.))
-                    .overflow_hidden()
-                    .child(preview_name),
-            )
-            .child(
-                Button::new("download")
-                    .label(if self.busy { "Working..." } else { "Download" })
-                    .success()
-                    .bg(rgb(ACCENT))
-                    .text_color(rgb(BG))
-                    .disabled(!can_download)
-                    .on_click(cx.listener(|this, _, _window, cx| this.download(cx))),
-            )
-    }
-
-    fn stat(&self, label: &'static str, value: &str) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(div().text_size(px(10.)).text_color(rgb(MUTED)).child(label))
-            .child(
-                div()
-                    .font_family(MONO_FONT)
-                    .text_size(px(12.))
-                    .child(value.to_string()),
-            )
-    }
-
-    fn status_bar(&self) -> impl IntoElement {
-        let progress = self.progress.lock().ok();
-        let (percent, detail) = match progress.as_ref() {
-            Some(p) if p.saved.is_some() => {
-                (100.0, p.saved.clone().unwrap_or_else(|| "saved".into()))
-            }
-            Some(p) if p.done > 0 => {
-                let total = p.total.map(human_bytes).unwrap_or_else(|| "?".into());
-                (
-                    p.percent(),
-                    format!("{} / {}  {}", human_bytes(p.done), total, p.label),
-                )
-            }
-            _ => (
-                0.0,
-                self.error
-                    .clone()
-                    .unwrap_or_else(|| "Ready. Ctrl+V a URL, then Fetch.".to_string()),
-            ),
-        };
-        let show_progress = self.busy || percent > 0.0;
-
-        div()
-            .h(px(30.))
-            .px_4()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .bg(rgba(0x000000C0))
             .flex()
             .items_center()
-            .gap_3()
-            .border_t_1()
-            .border_color(rgb(BORDER))
-            .bg(rgb(SURFACE))
+            .justify_center()
             .child(
                 div()
-                    .text_size(px(11.))
-                    .text_color(rgb(if self.error.is_some() { DANGER } else { MUTED }))
-                    .child(detail),
-            )
-            .when(show_progress, |this| {
-                this.child(div().flex_1()).child(
-                    div().w(px(200.)).child(
-                        Progress::new("status-progress")
-                            .value(percent)
-                            .color(rgb(ACCENT)),
+                    .w(px(760.))
+                    .max_h(px(580.))
+                    .p_5()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .bg(rgb(SURFACE))
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .rounded_lg()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(15.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child("Add download"),
+                            )
+                            .child(
+                                Button::new("modal-close")
+                                    .label("Close")
+                                    .ghost()
+                                    .compact()
+                                    .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx))),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(div().flex_1().min_w_0().child(Input::new(&self.url)))
+                            .child(
+                                Button::new("modal-fetch")
+                                    .label("Fetch")
+                                    .success()
+                                    .bg(rgb(ACCENT))
+                                    .text_color(rgb(BG))
+                                    .loading(self.busy)
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.fetch(window, cx)),
+                                    ),
+                            ),
+                    )
+                    .when_some(self.error.clone(), |this, error| {
+                        this.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(rgb(DANGER))
+                                .child(error),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("modal-formats")
+                            .flex_1()
+                            .min_h_0()
+                            .max_h(px(300.))
+                            .overflow_y_scroll()
+                            .border_1()
+                            .border_color(rgb(BORDER))
+                            .rounded_md()
+                            .child(rows),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(MUTED))
+                                    .child("FORMAT SELECTOR"),
+                            )
+                            .child(
+                                div()
+                                    .font_family(MONO_FONT)
+                                    .child(Input::new(&self.selector)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(MUTED))
+                            .child(summary),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap_3()
+                            .child(
+                                Button::new("modal-cancel")
+                                    .label("Cancel")
+                                    .ghost()
+                                    .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx))),
+                            )
+                            .child(
+                                Button::new("modal-add")
+                                    .label("Add to queue")
+                                    .success()
+                                    .bg(rgb(ACCENT))
+                                    .text_color(rgb(BG))
+                                    .disabled(!can_add)
+                                    .on_click(cx.listener(|this, _, _, cx| this.enqueue(cx))),
+                            ),
                     ),
-                )
-            })
+            )
     }
 }
 
@@ -756,7 +794,7 @@ fn main() {
             Theme::change(ThemeMode::Dark, None, cx);
 
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::centered(None, size(px(1040.), px(620.)), cx)),
+                window_bounds: Some(WindowBounds::centered(None, size(px(1080.), px(640.)), cx)),
                 ..Default::default()
             };
 
