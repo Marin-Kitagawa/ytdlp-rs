@@ -7,11 +7,13 @@
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
     :root {
-      --paper: #0B1220; --panel: #0F1728; --ink: #E8EEF7;
-      --muted: #94A3B8; --rule: #2A3548; --accent: #22C55E;
-      --font-sans: 'Segoe UI', system-ui, sans-serif;
+      --paper: #080B09; --panel: #0F1411;
+      --ink: #E7F2E6; --muted: #7C8F81; --soft: #9CAFA0;
+      --rule: #243028; --rule-2: #33443A;
+      --accent: #B7F171; --accent-dim: #5E7A4F;
+      --font-sans: 'Segoe UI', system-ui, -apple-system, sans-serif;
       --font-serif: Georgia, 'Times New Roman', serif;
-      --font-mono: ui-monospace, SFMono-Regular, Consolas, monospace;
+      --font-mono: ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', monospace;
     }
     body {
       font-family: var(--font-sans);
@@ -23,10 +25,10 @@
       justify-content: center;
       padding: 2.5rem 2rem;
     }
-    .frame { max-width: 1080px; width: 100%; }
-    .caption { color: var(--muted); font-size: 0.82rem; margin-top: 1rem; }
+    .frame { max-width: 1040px; width: 100%; }
     .diagram-container { width: 100%; overflow-x: auto; }
-    svg { width: 100%; min-width: 980px; display: block; border: 1px solid var(--rule); border-radius: 10px; }
+    svg { width: 100%; min-width: 960px; display: block; border: 1px solid var(--rule); border-radius: 8px; }
+    .caption { color: var(--muted); font-size: 0.82rem; margin-top: 0.9rem; }
     @media print {
       .diagram-container { overflow-x: visible; }
       svg { min-width: 0; }
@@ -36,84 +38,86 @@
 <body>
   <div class="frame">
     <div class="diagram-container">
-<svg viewBox="0 0 980 480" width="980" height="480" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="arch-title arch-desc" font-family="Segoe UI, system-ui, -apple-system, sans-serif">
-  <title id="arch-title">ytdlp-rs architecture: one Rust engine behind three shells</title>
-  <desc id="arch-desc">The CLI, GPUI Kit desktop app and Android Compose app all call the same ytdlp-core engine, which uses the extractor registry for network extraction and the downloader for ranged HTTP and ffmpeg merging.</desc>
-  <defs>
-    <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#94A3B8"/></marker>
-    <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#22C55E"/></marker>
-    <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#7DD3FC"/></marker>
-  </defs>
+      <svg viewBox="0 0 960 600" width="960" height="600" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="architecture-title architecture-desc" font-family="'Segoe UI', system-ui, -apple-system, sans-serif">
+        <title id="architecture-title">ytdlp-rs architecture: one engine, three shells</title>
+        <desc id="architecture-desc">The CLI, the GPUI Kit desktop console and the Android Compose app all call one pure-Rust core, which combines an extractor registry, a bounded job queue and a ranged downloader.</desc>
+        <defs>
+          <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#7C8F81"/></marker>
+          <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#B7F171"/></marker>
+        </defs>
 
-  <rect width="980" height="480" fill="#0B1220"/>
-  <text x="48" y="44" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="10" letter-spacing="2.2" fill="#94A3B8">ARCHITECTURE · YTDLP-RS</text>
-  <text x="48" y="78" font-family="Georgia, 'Times New Roman', serif" font-size="27" fill="#E8EEF7">One engine, three shells</text>
-  <text x="48" y="100" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" fill="#94A3B8">The desktop and mobile UIs never touch the network directly.</text>
+        <rect width="960" height="600" fill="#080B09"/>
 
-  <!-- connectors first -->
-  <path d="M244 163 H276 Q284 163 284 171 V217 Q284 225 292 225 H332" fill="none" stroke="#94A3B8" stroke-width="1.4" marker-end="url(#arrow)"/>
-  <path d="M244 252 H332" fill="none" stroke="#94A3B8" stroke-width="1.4" marker-end="url(#arrow)"/>
-  <path d="M244 341 H276 Q284 341 284 333 V287 Q284 279 292 279 H332" fill="none" stroke="#94A3B8" stroke-width="1.4" marker-end="url(#arrow)"/>
-  <path d="M568 225 H588 Q596 225 596 217 V168 Q596 160 604 160 H656" fill="none" stroke="#22C55E" stroke-width="1.6" marker-end="url(#arrow-accent)"/>
-  <path d="M568 279 H588 Q596 279 596 287 V352 Q596 360 604 360 H656" fill="none" stroke="#94A3B8" stroke-width="1.4" marker-end="url(#arrow)"/>
-  <path d="M796 192 V224" fill="none" stroke="#7DD3FC" stroke-width="1.5" marker-end="url(#arrow-link)"/>
+        <text x="40" y="36" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="8" letter-spacing="2" fill="#7C8F81">ARCHITECTURE · YTDLP-RS</text>
+        <text x="40" y="70" font-family="Georgia, 'Times New Roman', serif" font-size="28" fill="#E7F2E6">One engine, three shells</text>
+        <text x="40" y="92" font-size="11" fill="#9CAFA0">Extraction, selection and transfer live in one pure-Rust core.</text>
 
-  <!-- shells -->
-  <rect x="48" y="132" width="196" height="62" rx="8" fill="#131C2E" stroke="#2A3548"/>
-  <text x="64" y="158" font-size="14" font-weight="600" fill="#E8EEF7">ytdlp CLI</text>
-  <text x="64" y="176" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.5" fill="#94A3B8">-F · -J · -f · -o</text>
+        <!-- connectors first -->
+        <path d="M232 172 H260 Q268 172 268 180 V232 Q268 240 276 240 H312" fill="none" stroke="#7C8F81" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <path d="M232 272 H312" fill="none" stroke="#7C8F81" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <path d="M232 372 H260 Q268 372 268 364 V312 Q268 304 276 304 H312" fill="none" stroke="#7C8F81" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <path d="M564 240 H620 Q628 240 628 232 V180 Q628 172 636 172 H680" fill="none" stroke="#7C8F81" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <path d="M564 272 H680" fill="none" stroke="#B7F171" stroke-width="1.6" marker-end="url(#arrow-accent)"/>
+        <path d="M564 304 H620 Q628 304 628 312 V364 Q628 372 636 372 H680" fill="none" stroke="#7C8F81" stroke-width="1.2" marker-end="url(#arrow)"/>
 
-  <rect x="48" y="221" width="196" height="62" rx="8" fill="#131C2E" stroke="#2A3548"/>
-  <text x="64" y="247" font-size="14" font-weight="600" fill="#E8EEF7">GPUI Kit app</text>
-  <text x="64" y="265" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.5" fill="#94A3B8">Windows · macOS · Linux</text>
+        <!-- shells -->
+        <rect x="40" y="140" width="192" height="64" rx="6" fill="#0F1411" stroke="#33443A"/>
+        <text x="60" y="166" font-size="12" font-weight="600" fill="#E7F2E6">CLI</text>
+        <text x="60" y="184" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9" fill="#7C8F81">ytdlp · -f · -o · -j</text>
 
-  <rect x="48" y="310" width="196" height="62" rx="8" fill="#131C2E" stroke="#2A3548"/>
-  <text x="64" y="336" font-size="14" font-weight="600" fill="#E8EEF7">Android app</text>
-  <text x="64" y="354" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.5" fill="#94A3B8">Kotlin · Compose · JNI</text>
+        <rect x="40" y="240" width="192" height="64" rx="6" fill="#0F1411" stroke="#33443A"/>
+        <text x="60" y="266" font-size="12" font-weight="600" fill="#E7F2E6">Transfer Console</text>
+        <text x="60" y="284" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9" fill="#7C8F81">GPUI Kit · slots · stop/retry</text>
 
-  <!-- engine -->
-  <rect x="336" y="196" width="232" height="112" rx="8" fill="#101B2E" stroke="#22C55E" stroke-width="1.5"/>
-  <text x="356" y="232" font-size="18" font-weight="600" fill="#E8EEF7">ytdlp-core</text>
-  <text x="356" y="254" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="10" fill="#94A3B8">pure Rust · no JS runtime</text>
-  <text x="356" y="276" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9" fill="#94A3B8">model · selector · extract · download</text>
+        <rect x="40" y="340" width="192" height="64" rx="6" fill="#0F1411" stroke="#33443A"/>
+        <text x="60" y="366" font-size="12" font-weight="600" fill="#E7F2E6">Android app</text>
+        <text x="60" y="384" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9" fill="#7C8F81">Kotlin · Compose · JNI</text>
 
-  <!-- right column -->
-  <rect x="660" y="128" width="272" height="64" rx="8" fill="#131C2E" stroke="#2A3548"/>
-  <text x="676" y="156" font-size="14" font-weight="600" fill="#E8EEF7">Extractor registry</text>
-  <text x="676" y="176" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.5" fill="#94A3B8">youtube · generic · direct</text>
+        <!-- core -->
+        <rect x="312" y="208" width="252" height="128" rx="6" fill="rgba(183,241,113,0.06)" stroke="#B7F171" stroke-width="1.4"/>
+        <text x="332" y="240" font-size="14" font-weight="600" fill="#E7F2E6">ytdlp-core</text>
+        <text x="332" y="260" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9" fill="#9CAFA0">model · selector · extractors</text>
+        <text x="332" y="276" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9" fill="#9CAFA0">queue · downloader · merge</text>
+        <text x="332" y="300" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9" fill="#7C8F81">pure Rust · no JS runtime</text>
 
-  <rect x="660" y="228" width="272" height="64" rx="8" fill="#0F1728" stroke="#7DD3FC" stroke-dasharray="4 3"/>
-  <text x="676" y="256" font-size="14" font-weight="600" fill="#E8EEF7">YouTube · InnerTube</text>
-  <text x="676" y="276" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.5" fill="#94A3B8">watch page · player API</text>
+        <!-- modules -->
+        <rect x="680" y="140" width="240" height="64" rx="6" fill="#0F1411" stroke="#33443A"/>
+        <text x="700" y="166" font-size="12" font-weight="600" fill="#E7F2E6">Extractor registry</text>
+        <text x="700" y="184" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9" fill="#7C8F81">32 of 941 sites · trait dispatch</text>
 
-  <rect x="660" y="328" width="272" height="64" rx="8" fill="#131C2E" stroke="#2A3548"/>
-  <text x="676" y="356" font-size="14" font-weight="600" fill="#E8EEF7">Downloader</text>
-  <text x="676" y="376" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.5" fill="#94A3B8">ranged HTTP · ffmpeg merge</text>
+        <rect x="680" y="240" width="240" height="64" rx="6" fill="rgba(183,241,113,0.06)" stroke="#B7F171" stroke-width="1.2"/>
+        <text x="700" y="266" font-size="12" font-weight="600" fill="#E7F2E6">Job queue</text>
+        <text x="700" y="284" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9" fill="#B7F171">bounded workers · 1–8 slots</text>
 
-  <!-- arrow labels, masked -->
-  <rect x="614" y="140" width="58" height="15" fill="#0B1220"/>
-  <text x="643" y="151" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.5" fill="#94A3B8">extract</text>
-  <rect x="608" y="340" width="70" height="15" fill="#0B1220"/>
-  <text x="643" y="351" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.5" fill="#94A3B8">download</text>
-  <rect x="806" y="200" width="74" height="15" fill="#0B1220"/>
-  <text x="806" y="211" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9.5" fill="#7DD3FC">POST player</text>
+        <rect x="680" y="340" width="240" height="64" rx="6" fill="#0F1411" stroke="#33443A"/>
+        <text x="700" y="366" font-size="12" font-weight="600" fill="#E7F2E6">Downloader</text>
+        <text x="700" y="384" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9" fill="#7C8F81">ranged HTTP · HLS/DASH · ffmpeg</text>
 
-  <!-- legend -->
-  <line x1="48" y1="416" x2="932" y2="416" stroke="#2A3548"/>
-  <rect x="48" y="432" width="12" height="12" rx="3" fill="#131C2E" stroke="#2A3548"/>
-  <text x="68" y="442" font-size="10.5" fill="#94A3B8">shell</text>
-  <rect x="132" y="432" width="12" height="12" rx="3" fill="#101B2E" stroke="#22C55E"/>
-  <text x="152" y="442" font-size="10.5" fill="#94A3B8">engine</text>
-  <rect x="222" y="432" width="12" height="12" rx="3" fill="#0F1728" stroke="#7DD3FC" stroke-dasharray="3 2"/>
-  <text x="242" y="442" font-size="10.5" fill="#94A3B8">external</text>
-  <line x1="322" y1="438" x2="352" y2="438" stroke="#22C55E" stroke-width="1.6"/>
-  <text x="360" y="442" font-size="10.5" fill="#94A3B8">headline path</text>
-  <line x1="470" y1="438" x2="500" y2="438" stroke="#94A3B8" stroke-width="1.4" stroke-dasharray="4 3"/>
-  <text x="508" y="442" font-size="10.5" fill="#94A3B8">request / response</text>
-</svg>
+        <!-- arrow labels, masked -->
+        <rect x="574" y="196" width="48" height="12" rx="2" fill="#080B09"/>
+        <text x="598" y="205" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="8" letter-spacing="0.5" fill="#9CAFA0">EXTRACT</text>
 
+        <rect x="588" y="252" width="64" height="12" rx="2" fill="#080B09"/>
+        <text x="620" y="261" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="8" letter-spacing="0.5" fill="#B7F171">ENQUEUE</text>
+
+        <rect x="580" y="330" width="40" height="12" rx="2" fill="#080B09"/>
+        <text x="600" y="339" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="8" letter-spacing="0.5" fill="#9CAFA0">FETCH</text>
+
+        <!-- legend -->
+        <line x1="40" y1="532" x2="920" y2="532" stroke="#243028" stroke-width="0.8"/>
+        <rect x="40" y="552" width="12" height="12" rx="3" fill="#0F1411" stroke="#33443A"/>
+        <text x="60" y="562" font-size="10" fill="#7C8F81">shell</text>
+        <rect x="132" y="552" width="12" height="12" rx="3" fill="rgba(183,241,113,0.06)" stroke="#B7F171"/>
+        <text x="152" y="562" font-size="10" fill="#7C8F81">engine / queue</text>
+        <rect x="272" y="552" width="12" height="12" rx="3" fill="#0F1411" stroke="#33443A"/>
+        <text x="292" y="562" font-size="10" fill="#7C8F81">module</text>
+        <line x1="376" y1="558" x2="406" y2="558" stroke="#B7F171" stroke-width="1.6"/>
+        <text x="414" y="562" font-size="10" fill="#7C8F81">headline path</text>
+        <line x1="528" y1="558" x2="558" y2="558" stroke="#7C8F81" stroke-width="1.2"/>
+        <text x="566" y="562" font-size="10" fill="#7C8F81">call</text>
+      </svg>
     </div>
-    <p class="caption">Project skin: dark paper, signal green for the engine and the headline extraction path.</p>
+    <p class="caption">Project skin: dark paper, signal green for the engine and the queue path. Shell and module boxes are hairlines, not cards.</p>
   </div>
 </body>
 </html>

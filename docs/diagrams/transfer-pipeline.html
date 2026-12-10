@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ytdlp-rs transfer pipeline</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --paper: #080B09; --panel: #0F1411;
+      --ink: #E7F2E6; --muted: #7C8F81; --soft: #9CAFA0;
+      --rule: #243028; --rule-2: #33443A;
+      --accent: #B7F171; --accent-dim: #5E7A4F;
+      --font-sans: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      --font-serif: Georgia, 'Times New Roman', serif;
+      --font-mono: ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', monospace;
+    }
+    body {
+      font-family: var(--font-sans);
+      background: var(--paper);
+      color: var(--ink);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 2.5rem 2rem;
+    }
+    .frame { max-width: 1040px; width: 100%; }
+    .diagram-container { width: 100%; overflow-x: auto; }
+    svg { width: 100%; min-width: 960px; display: block; border: 1px solid var(--rule); border-radius: 8px; }
+    .caption { color: var(--muted); font-size: 0.82rem; margin-top: 0.9rem; }
+    @media print {
+      .diagram-container { overflow-x: visible; }
+      svg { min-width: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <div class="diagram-container">
+      <svg viewBox="0 0 960 600" width="960" height="600" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="transfer-pipeline-title transfer-pipeline-desc" font-family="'Segoe UI', system-ui, -apple-system, sans-serif">
+        <title id="transfer-pipeline-title">Inside one transfer</title>
+        <desc id="transfer-pipeline-desc">A URL is extracted into formats, a selector picks a transfer plan, the part writer streams bytes or fragments, and finalize merges or renames the output.</desc>
+        <defs>
+          <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#7C8F81"/></marker>
+          <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#B7F171"/></marker>
+        </defs>
+
+        <rect width="960" height="600" fill="#080B09"/>
+
+        <text x="40" y="36" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="8" letter-spacing="2" fill="#7C8F81">PIPELINE · YTDLP-RS</text>
+        <text x="40" y="70" font-family="Georgia, 'Times New Roman', serif" font-size="28" fill="#E7F2E6">Inside one transfer</text>
+        <text x="40" y="92" font-size="11" fill="#9CAFA0">A URL becomes a selected plan, then bytes, then a file.</text>
+
+        <!-- connectors first -->
+        <path d="M180 252 H240" fill="none" stroke="#7C8F81" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <path d="M408 252 H472" fill="none" stroke="#7C8F81" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <path d="M632 252 H692" fill="none" stroke="#7C8F81" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <path d="M790 284 V380" fill="none" stroke="#7C8F81" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <path d="M692 412 H632" fill="none" stroke="#B7F171" stroke-width="1.6" marker-end="url(#arrow-accent)"/>
+        <path d="M432 412 H372" fill="none" stroke="#B7F171" stroke-width="1.6" marker-end="url(#arrow-accent)"/>
+
+        <!-- top row -->
+        <rect x="40" y="220" width="140" height="64" rx="6" fill="rgba(231,242,230,0.05)" stroke="#9CAFA0"/>
+        <text x="60" y="246" font-size="12" font-weight="600" fill="#E7F2E6">URL</text>
+        <text x="60" y="264" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9" fill="#7C8F81">watch page or media</text>
+
+        <rect x="240" y="220" width="168" height="64" rx="6" fill="#0F1411" stroke="#33443A"/>
+        <text x="260" y="246" font-size="12" font-weight="600" fill="#E7F2E6">Extractor registry</text>
+        <text x="260" y="264" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9" fill="#7C8F81">32 sites · generic fallback</text>
+
+        <rect x="472" y="220" width="160" height="64" rx="6" fill="#0F1411" stroke="#33443A"/>
+        <text x="492" y="246" font-size="12" font-weight="600" fill="#E7F2E6">Format selector</text>
+        <text x="492" y="264" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9" fill="#7C8F81">-f grammar · filters · merge</text>
+
+        <rect x="692" y="220" width="196" height="64" rx="6" fill="#0F1411" stroke="#33443A"/>
+        <text x="712" y="246" font-size="12" font-weight="600" fill="#E7F2E6">Transfer plan</text>
+        <text x="712" y="264" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9" fill="#7C8F81">single · manifest · merge</text>
+
+        <!-- bottom row, flowing right to left -->
+        <rect x="692" y="380" width="196" height="64" rx="6" fill="rgba(183,241,113,0.06)" stroke="#B7F171" stroke-width="1.4"/>
+        <text x="712" y="406" font-size="12" font-weight="600" fill="#E7F2E6">Part writer</text>
+        <text x="712" y="424" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9" fill="#B7F171">ranged HTTP · fragments</text>
+
+        <rect x="432" y="380" width="200" height="64" rx="6" fill="#0F1411" stroke="#33443A"/>
+        <text x="452" y="406" font-size="12" font-weight="600" fill="#E7F2E6">Finalize</text>
+        <text x="452" y="424" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9" fill="#7C8F81">ffmpeg -c copy · rename</text>
+
+        <rect x="172" y="380" width="200" height="64" rx="6" fill="rgba(231,242,230,0.04)" stroke="#7C8F81"/>
+        <text x="192" y="406" font-size="12" font-weight="600" fill="#E7F2E6">Output file</text>
+        <text x="192" y="424" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9" fill="#7C8F81">title [id].ext</text>
+
+        <!-- arrow labels, masked -->
+        <rect x="192" y="232" width="36" height="12" rx="2" fill="#080B09"/>
+        <text x="210" y="241" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="8" letter-spacing="0.5" fill="#9CAFA0">FETCH</text>
+
+        <rect x="418" y="232" width="44" height="12" rx="2" fill="#080B09"/>
+        <text x="440" y="241" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="8" letter-spacing="0.5" fill="#9CAFA0">FORMATS</text>
+
+        <rect x="642" y="232" width="36" height="12" rx="2" fill="#080B09"/>
+        <text x="660" y="241" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="8" letter-spacing="0.5" fill="#9CAFA0">SELECT</text>
+
+        <rect x="798" y="322" width="40" height="12" rx="2" fill="#080B09"/>
+        <text x="818" y="331" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="8" letter-spacing="0.5" fill="#9CAFA0">ROUTE</text>
+
+        <rect x="638" y="392" width="48" height="12" rx="2" fill="#080B09"/>
+        <text x="662" y="401" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="8" letter-spacing="0.5" fill="#B7F171">STREAMS</text>
+
+        <rect x="378" y="392" width="48" height="12" rx="2" fill="#080B09"/>
+        <text x="402" y="401" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="8" letter-spacing="0.5" fill="#B7F171">FINAL</text>
+
+        <!-- annotation -->
+        <text x="40" y="486" font-family="Georgia, 'Times New Roman', serif" font-size="14" font-style="italic" fill="#9CAFA0">On rerun the writer asks for Range: bytes=&lt;part&gt;-.</text>
+        <text x="40" y="506" font-family="Georgia, 'Times New Roman', serif" font-size="14" font-style="italic" fill="#9CAFA0">206 appends · 200 restarts from zero · 416 means complete.</text>
+
+        <!-- legend -->
+        <line x1="40" y1="532" x2="920" y2="532" stroke="#243028" stroke-width="0.8"/>
+        <rect x="40" y="552" width="12" height="12" rx="3" fill="rgba(231,242,230,0.05)" stroke="#9CAFA0"/>
+        <text x="60" y="562" font-size="10" fill="#7C8F81">input</text>
+        <rect x="120" y="552" width="12" height="12" rx="3" fill="#0F1411" stroke="#33443A"/>
+        <text x="140" y="562" font-size="10" fill="#7C8F81">module</text>
+        <rect x="212" y="552" width="12" height="12" rx="3" fill="rgba(183,241,113,0.06)" stroke="#B7F171"/>
+        <text x="232" y="562" font-size="10" fill="#7C8F81">part writer</text>
+        <rect x="318" y="552" width="12" height="12" rx="3" fill="rgba(231,242,230,0.04)" stroke="#7C8F81"/>
+        <text x="338" y="562" font-size="10" fill="#7C8F81">store</text>
+        <line x1="396" y1="558" x2="426" y2="558" stroke="#B7F171" stroke-width="1.6"/>
+        <text x="434" y="562" font-size="10" fill="#7C8F81">byte path</text>
+        <line x1="516" y1="558" x2="546" y2="558" stroke="#7C8F81" stroke-width="1.2"/>
+        <text x="554" y="562" font-size="10" fill="#7C8F81">metadata path</text>
+      </svg>
+    </div>
+    <p class="caption">Two rows, one direction change: extraction and selection resolve metadata, then the transfer runs right to left into the output file.</p>
+  </div>
+</body>
+</html>
