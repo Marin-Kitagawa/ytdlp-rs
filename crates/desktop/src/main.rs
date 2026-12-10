@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 //! GPUI Kit desktop surface: the Transfer Console.
 //!
 //! A queue with a bounded number of parallel slots. Adding a link opens a

@@ -243,7 +243,7 @@ The desktop app is a queue manager, drawn as a dark instrument panel with one si
 - filters for all, active, done and errors;
 - per-row **stop**, **retry**, **remove** and **reveal in Explorer**.
 
-`ytdlp-desktop <url>...` queues URLs with the default selector. Every control is keyboard reachable and exposed through AccessKit. The implemented direction is 02 of the six explored in [docs/mockups](docs/mockups/index.html).
+`ytdlp-desktop <url>...` queues URLs with the default selector. Every control is keyboard reachable and exposed through AccessKit. Release builds use the Windows GUI subsystem, so double-clicking the executable does not open a console or Windows Terminal; debug builds keep the console for logs. The implemented direction is 02 of the six explored in [docs/mockups](docs/mockups/index.html).
 
 ### Android
 
@@ -320,7 +320,7 @@ Four workflows, one per platform, run on every push and pull request:
 
 On a tag such as `v0.3.0`, each workflow's release job downloads its packaged artifact and publishes it to the matching GitHub Release. A shared `concurrency` group serializes the four uploads, so they add assets to one release instead of racing to create it.
 
-Current release: [v0.3.0](https://github.com/Marin-Kitagawa/ytdlp-rs/releases/tag/v0.3.0) — 138 extractors, 653 tests, four platform assets.
+Current release: [v0.3.1](https://github.com/Marin-Kitagawa/ytdlp-rs/releases/tag/v0.3.1) — 138 extractors, 653 tests, four platform assets.
 
 To cut a release:
 
