@@ -26,7 +26,7 @@ The mobile app therefore gets identical extraction, selection and download behav
 
 | Piece | State |
 | --- | --- |
-| `ytdlp-core` — model, `-f`/`-S` selectors, extractor registry, HLS/DASH, downloader, ffmpeg | done, 128 unit tests |
+| `ytdlp-core` — model, `-f`/`-S` selectors, extractor registry, HLS/DASH, downloader, ffmpeg | done, 194 unit tests |
 | Site extractors — 12 sites plus youtube/direct/generic | fixture-tested; Vimeo and YouTube verified live |
 | Download pipeline — resume, `.part`, retries, rate limit, concurrent fragments | verified end-to-end |
 | YouTube — InnerTube via visionOS + `visitorData`, ANDROID fallback, playlist browse | verified end-to-end |
@@ -42,7 +42,7 @@ Release binaries (Windows, x86_64): `ytdlp.exe` 5.7 MB, `ytdlp-desktop.exe` 28.6
 
 ## Site coverage
 
-Fifteen extractors ship: `youtube`, `direct`, `vimeo`, `dailymotion`, `streamable`, `imgur`, `archive.org`, `peertube`, `bandcamp`, `rumble`, `bitchute`, `newgrounds`, `reddit`, `coub`, and the `generic` HTML/OpenGraph fallback. The twelve site ports are fixture-tested; YouTube and Vimeo were also exercised against live pages. Upstream has 941.
+Thirty-two extractors ship: `youtube`, `direct`, `vimeo`, `dailymotion`, `streamable`, `imgur`, `archive.org`, `peertube`, `bandcamp`, `rumble`, `bitchute`, `newgrounds`, `reddit`, `coub`, `loom`, `wistia`, `vidyard`, `brightcove`, `jwplatform`, `kaltura`, `sproutvideo`, `videopress`, `mixcloud`, `acast`, `audioboom`, `audius`, `clyp`, `hearthis.at`, `freesound`, `acfun`, `odnoklassniki`, and the `generic` HTML/OpenGraph fallback. The 29 site ports are fixture-tested; YouTube, Vimeo and nine audio/community sites were also exercised live. Upstream has 941.
 
 `ytdlp --print-extractors` lists them in registry order.
 
@@ -231,7 +231,7 @@ The emulator on the build machine requires WHPX/AEHD (administrator + reboot), a
 
 ## Verification
 
-- `cargo test --workspace` — **131 tests** (128 core, 3 CLI), no warnings, `cargo fmt --check` clean.
+- `cargo test --workspace` — **197 tests** (194 core, 3 CLI), no warnings, `cargo fmt --check` clean.
 - CLI on live pages: extraction, format listing, selector fallback, and a 788,493-byte download.
 - Resume, against the same YouTube itag `394` (70.0 MiB):
   - interrupted at ~24 MiB, rerun resumed at **34.1% / 23.9 MiB** and finished at 73,403,376 bytes;
@@ -252,7 +252,7 @@ The emulator on the build machine requires WHPX/AEHD (administrator + reboot), a
 
 ## What is not ported
 
-- **941 extractors → 15.** No Twitch, SoundCloud, Instagram, TikTok, etc.
+- **941 extractors → 32.** No Twitch, SoundCloud, Instagram, TikTok, etc.
 - **No JavaScript runtime.** YouTube works through the visionOS/ANDROID clients; nsig deciphering, PO tokens and `--extractor-args` are absent.
 - **HLS/DASH is VOD-only.** No AES-128/SAMPLE-AES, DRM, live or low-latency HLS, and HLS audio groups are not muxed.
 - No channels, `--playlist-items`, subtitles, chapters, SponsorBlock, browser cookies, netrc, `--exec` hooks or config files.
