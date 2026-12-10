@@ -28,8 +28,8 @@ The mobile app therefore gets identical extraction, selection, transfer and resu
 
 | Piece | State |
 | --- | --- |
-| `ytdlp-core` — model, `-f`/`-S` selectors, extractor registry, HLS/DASH, downloader, merge | done, 198 unit tests |
-| Site extractors — 32 total: `youtube`, `direct`, `generic` + 29 site ports | fixture-tested; YouTube, Vimeo and nine audio/community sites probed live |
+| `ytdlp-core` — model, `-f`/`-S` selectors, extractor registry, HLS/DASH, downloader, merge | done, 411 unit tests |
+| Site extractors — 80 total: `youtube`, `direct`, `generic` + 77 site ports | fixture-tested; 43 of the newest 48 probed live |
 | Download pipeline — `.part` resume, retries, rate limit, concurrent fragments, merge | verified end-to-end |
 | Parallel job queue — bounded worker pool, stop/retry/remove, per-job resume | verified with unit and live tests |
 | YouTube — InnerTube via visionOS + `visitorData`, ANDROID fallback, playlist browse | verified end-to-end |
@@ -42,11 +42,25 @@ The mobile app therefore gets identical extraction, selection, transfer and resu
 | Android app — Kotlin + Compose | APK builds and packages both ABIs |
 | CI / releases — Linux, Windows, macOS, Android workflows | build on every push; assets published on `v*` tags |
 
-Release binaries (Windows, x86_64): `ytdlp.exe` 5.8 MB, `ytdlp-desktop.exe` 28.0 MB.
+Release binaries (Windows, x86_64): `ytdlp.exe` 6.6 MB, `ytdlp-desktop.exe` 28.8 MB.
 
 ## Site coverage
 
-Thirty-two extractors ship: `youtube`, `direct`, `vimeo`, `dailymotion`, `streamable`, `imgur`, `archive.org`, `peertube`, `bandcamp`, `rumble`, `bitchute`, `newgrounds`, `reddit`, `coub`, `loom`, `wistia`, `vidyard`, `brightcove`, `jwplatform`, `kaltura`, `sproutvideo`, `videopress`, `mixcloud`, `acast`, `audioboom`, `audius`, `clyp`, `hearthis.at`, `freesound`, `acfun`, `odnoklassniki`, and the `generic` HTML/OpenGraph fallback. The 29 site ports are fixture-tested; YouTube, Vimeo and nine audio/community sites were also exercised live. Upstream has 941.
+Eighty extractors ship: `youtube`, `direct`, `generic`, and 77 site ports in eleven registry modules:
+
+- `sites`: vimeo, dailymotion, streamable, imgur, archive.org, peertube, bandcamp, rumble, bitchute, newgrounds, reddit, coub
+- `sites2`: loom, wistia, vidyard, brightcove, jwplatform, kaltura, sproutvideo, videopress
+- `sites3`: mixcloud, acast, audioboom, audius, clyp, hearthis.at, freesound, acfun, odnoklassniki
+- `sites4`: dw, trtworld, democracynow, elpais, altcensored, buzzfeed
+- `sites5`: libsyn, podchaser, rinsefm, streetvoice, radiokapital, audiodraft
+- `sites6`: mux, cloudflarestream, dumpert, crowdbunker, theweatherchannel, vbox7, embedly
+- `sites7`: sr:mediathek, tv2play.hu, startv, expressen, cnbc, mediaworksnz
+- `sites8`: flickr, udn, piapro, dailywire, gopro, on24
+- `sites9`: sapo, dropbox, gbnews, onenewsnz, germanupa, pinkbike
+- `sites10`: apa, boxcast, webcaster, webcaster-feed, holodex
+- `sites11`: dctp, nrl, uliza, ulizaportal, cbssports:embed, cbssports
+
+All 77 site ports are fixture-tested. Of the 48 added in the December 2026 wave, 43 were also probed live; the rest are fixture-only because the site blocks this network. Upstream has 941, so 861 remain.
 
 `ytdlp --print-extractors` lists them in registry order.
 
@@ -260,7 +274,7 @@ scripts/     build-android.ps1
 
 ```powershell
 cargo build --release          # target\release\ytdlp.exe + ytdlp-desktop.exe
-cargo test --workspace         # 201 tests (198 core, 3 CLI)
+cargo test --workspace         # 414 tests (411 core, 3 CLI)
 ```
 
 Android:
@@ -302,7 +316,8 @@ The Android asset is debug-signed on purpose: the repository does not ship a sig
 
 ## Verification
 
-- `cargo test --workspace` — **201 tests** (198 core, 3 CLI), no warnings, `cargo fmt --check` clean.
+- `cargo test --workspace` - **414 tests** (411 core, 3 CLI), no warnings, `cargo fmt --check` clean.
+- Second extractor wave: 8 parallel batches, **48 new ports**, 43 live probes; 20+ upstream targets skipped for Cloudflare, retired services or JS rather than faked.
 - CLI on live pages: extraction, format listing, selector fallback, and a 788,493-byte download.
 - Resume, against the same YouTube itag `394` (70.0 MiB):
   - interrupted at ~24 MiB, rerun resumed at **34.1% / 23.9 MiB** and finished at 73,403,376 bytes;
@@ -324,7 +339,7 @@ The Android asset is debug-signed on purpose: the repository does not ship a sig
 
 ## What is not ported
 
-- **941 extractors → 32.** No Twitch, SoundCloud, Instagram, TikTok, etc.
+- **941 extractors → 80.** No Twitch, SoundCloud, Instagram, TikTok, etc.
 - **No JavaScript runtime.** YouTube works through the visionOS/ANDROID clients; nsig deciphering, PO tokens and `--extractor-args` are absent.
 - **HLS/DASH is VOD-only.** No AES-128/SAMPLE-AES, DRM, live or low-latency HLS, and HLS audio groups are not muxed.
 - No channels, `--playlist-items`, subtitles, chapters, SponsorBlock, browser cookies, netrc, `--exec` hooks or config files.

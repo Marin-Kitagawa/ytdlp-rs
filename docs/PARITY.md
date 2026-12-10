@@ -3,7 +3,7 @@
 This is a measured comparison, not a claim of equivalence.
 
 **Upstream snapshot:** yt-dlp `2026.12.06` (`65bef5dc8`), **941 extractor modules**, **222,876 lines** of Python.
-**This port:** 32 extractors, ~18,494 lines of Rust.
+**This port:** 80 extractors, ~30,338 lines of Rust.
 
 A literal feature-for-feature port of 941 extractors is not a session-sized task, and nothing here pretends otherwise. Parity is defined narrowly and honestly:
 
@@ -16,7 +16,7 @@ Everything below is scored against that target.
 | Area | Status | Notes |
 | --- | --- | --- |
 | Format selector | **Partial** | Core grammar, filters, merges, fallbacks, and `-S` sorting (res/fps/ext/codec/size/br/asr/id/proto/lang). Missing multistream flags. |
-| Site coverage | **Partial** | 32 of 941 extractors: youtube, direct, generic + 29 site ports. |
+| Site coverage | **Partial** | 80 of 941 extractors: youtube, direct, generic + 77 site ports. |
 | YouTube | **Partial** | JS-free via visionOS/ANDROID clients; no nsig, PO tokens, HLS variants, live. |
 | Resumable downloads | **Same** | `.part` by default, `Range` resume, `-c`/`--no-continue`. |
 | Retries | **Same** | `-R/--retries`, exponential backoff, transient errors only. |
@@ -69,7 +69,7 @@ Run on Windows against `https://www.youtube.com/watch?v=4TqZZrLD6jI`, itag `394`
 | `--no-part` | wrote the target file directly; **0** `.part` files |
 | Local HTTP server test | asserts a real `Range: bytes=50000-` request and byte-identical output |
 
-`cargo test --workspace`: 201 tests (198 core, 3 CLI).
+`cargo test --workspace`: 414 tests (411 core, 3 CLI).
 
 ## CLI surface
 
@@ -87,7 +87,7 @@ Runs both tools on the same URLs and compares title, duration, format counts, di
 
 ## Roadmap to raise parity
 
-1. **Extractor breadth.** 32 of 941. Port simple `og:video` / JSON-LD sites in batches; each is ~50 lines behind the `Extractor` trait. This remains the dominant gap and cannot be closed by engine work.
+1. **Extractor breadth.** 80 of 941. Port simple `og:video` / JSON-LD sites in batches; each is ~50 lines behind the `Extractor` trait. This remains the dominant gap and cannot be closed by engine work.
 2. **HLS/DASH.** Enumerate variants and download segments, then feed the merge path.
 3. **Concurrent fragments** with a bounded worker pool, so `-N` becomes meaningful.
 4. **Overwrite policy** (`--no-overwrites`, `--force-overwrites`) and `--download-sections`.
