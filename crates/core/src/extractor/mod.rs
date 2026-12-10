@@ -5,6 +5,7 @@ pub mod sites10;
 pub mod sites11;
 pub mod sites12;
 pub mod sites15;
+pub mod sites16;
 pub mod sites17;
 pub mod sites18;
 pub mod sites2;
@@ -33,6 +34,7 @@ pub use sites10::all as site_extractors10;
 pub use sites11::all as site_extractors11;
 pub use sites12::all as site_extractors12;
 pub use sites15::all as site_extractors15;
+pub use sites16::all as site_extractors16;
 pub use sites17::all as site_extractors17;
 pub use sites18::all as site_extractors18;
 pub use sites2::all as site_extractors2;
@@ -135,6 +137,8 @@ static EXTRACTORS: Lazy<Vec<Box<dyn Extractor>>> = Lazy::new(|| {
     let mut list: Vec<Box<dyn Extractor>> = vec![Box::new(YoutubeExtractor)];
     // Dropbox shared links end in a media extension; match them before direct.
     list.extend(site_extractors9());
+    // Commons page URLs end in .webm; match Wikimedia before direct.
+    list.extend(site_extractors16());
     list.push(Box::new(DirectExtractor));
     // Site-specific extractors beat the generic HTML fallback.
     list.extend(site_extractors());
