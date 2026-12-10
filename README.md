@@ -159,6 +159,8 @@ Manifest formats are detected by protocol or by an `.m3u8`/`.mpd` path:
 
 `--flat-playlist` lists entries without resolving videos, `--playlist-end N` limits the list, and `-a/--batch-file` reads one URL per line (`#` comments). A playlist without `--flat-playlist` downloads each entry through the normal extract/select/download path.
 
+`-j/--jobs N` downloads a batch or playlist through the same queue as the desktop app, N at a time. The queue is a bounded worker pool: it creates at most N threads no matter how many entries the playlist has, and a queued job starts as soon as a slot frees.
+
 ### Network
 
 `--cookies <cookies.txt>` (Netscape format), `--proxy`, `--user-agent` and `--referer` apply to extraction requests. Browser cookie extraction, netrc and per-site credentials are not implemented.
@@ -233,7 +235,7 @@ The emulator on the build machine requires WHPX/AEHD (administrator + reboot), a
 
 ## Verification
 
-- `cargo test --workspace` - **200 tests** (197 core, 3 CLI), no warnings, `cargo fmt --check` clean.
+- `cargo test --workspace` - **201 tests** (198 core, 3 CLI), no warnings, `cargo fmt --check` clean.
 - CLI on live pages: extraction, format listing, selector fallback, and a 788,493-byte download.
 - Resume, against the same YouTube itag `394` (70.0 MiB):
   - interrupted at ~24 MiB, rerun resumed at **34.1% / 23.9 MiB** and finished at 73,403,376 bytes;

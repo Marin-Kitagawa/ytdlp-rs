@@ -69,13 +69,14 @@ struct Job {
     template: String,
     options: DownloadOptions,
     cancel: Arc<AtomicBool>,
-    epoch: u64,
 }
 
 struct Shared {
     jobs: Vec<Job>,
     active: usize,
     max_parallel: usize,
+    /// Threads currently alive to run jobs. Bounded by `max_parallel`.
+    workers: usize,
 }
 
 pub struct DownloadQueue {
@@ -91,6 +92,7 @@ impl DownloadQueue {
                     jobs: Vec::new(),
                     active: 0,
                     max_parallel: max_parallel.max(1),
+                    workers: 0,
                 }),
                 Condvar::new(),
             )),
@@ -113,6 +115,7 @@ impl DownloadQueue {
             guard.max_parallel = limit.max(1);
         }
         self.shared.1.notify_all();
+        self.ensure_workers();
     }
 
     pub fn enqueue(
@@ -141,12 +144,35 @@ impl DownloadQueue {
                 template,
                 options,
                 cancel: Arc::new(AtomicBool::new(false)),
-                epoch: 0,
             });
         }
-        let shared = Arc::clone(&self.shared);
-        std::thread::spawn(move || run_job(shared, id, 0));
+        self.shared.1.notify_all();
+        self.ensure_workers();
         id
+    }
+
+    /// Spawn workers up to the limit, but only for jobs that are waiting or
+    /// running. A large playlist therefore creates at most `max_parallel`
+    /// threads, not one thread per entry.
+    fn ensure_workers(&self) {
+        let mut spawn = 0usize;
+        if let Ok(mut guard) = self.shared.0.lock() {
+            let live = guard
+                .jobs
+                .iter()
+                .filter(|job| matches!(job.snapshot.state, JobState::Queued | JobState::Running))
+                .count();
+            let target = guard.max_parallel.min(live);
+            if guard.workers < target {
+                spawn = target - guard.workers;
+                guard.workers += spawn;
+            }
+        }
+        for _ in 0..spawn {
+            let shared = Arc::clone(&self.shared);
+            std::thread::spawn(move || worker_loop(shared));
+        }
+        self.shared.1.notify_all();
     }
 
     pub fn snapshot(&self) -> Vec<JobSnapshot> {
@@ -184,6 +210,7 @@ impl DownloadQueue {
         if let Ok(mut guard) = self.shared.0.lock() {
             guard.jobs.retain(|job| job.snapshot.state.is_active());
         }
+        self.shared.1.notify_all();
     }
 
     /// Stop a job. Queued jobs stop immediately; running jobs stop at the next
@@ -199,13 +226,13 @@ impl DownloadQueue {
                 found = true;
             }
         }
+        self.shared.1.notify_all();
         found
     }
 
     /// Requeue a failed or stopped job. It resumes from its `.part` file.
     pub fn retry(&self, id: u64) -> bool {
-        let mut spawn = false;
-        let mut epoch = 0;
+        let mut queued = false;
         if let Ok(mut guard) = self.shared.0.lock() {
             if let Some(index) = guard.jobs.iter().position(|job| job.snapshot.id == id) {
                 let retryable = matches!(
@@ -214,19 +241,17 @@ impl DownloadQueue {
                 );
                 if retryable {
                     guard.jobs[index].cancel = Arc::new(AtomicBool::new(false));
-                    guard.jobs[index].epoch += 1;
                     guard.jobs[index].snapshot.state = JobState::Queued;
                     guard.jobs[index].snapshot.total = guard.jobs[index].selection.total_bytes();
-                    epoch = guard.jobs[index].epoch;
-                    spawn = true;
+                    queued = true;
                 }
             }
         }
-        if spawn {
-            let shared = Arc::clone(&self.shared);
-            std::thread::spawn(move || run_job(shared, id, epoch));
+        if queued {
+            self.shared.1.notify_all();
+            self.ensure_workers();
         }
-        spawn
+        queued
     }
 
     /// Remove a job that is not active.
@@ -237,6 +262,8 @@ impl DownloadQueue {
                     return false;
                 }
                 guard.jobs.remove(index);
+                drop(guard);
+                self.shared.1.notify_all();
                 return true;
             }
         }
@@ -250,56 +277,86 @@ impl Default for DownloadQueue {
     }
 }
 
-fn run_job(shared: Arc<(Mutex<Shared>, Condvar)>, id: u64, epoch: u64) {
+struct Claim {
+    id: u64,
+    info: Info,
+    selection: Selection,
+    out_dir: PathBuf,
+    template: String,
+    options: DownloadOptions,
+    cancel: Arc<AtomicBool>,
+}
+
+/// One worker thread. Claims queued jobs while slots are free and exits when
+/// the queue has no waiting work, so a large playlist never creates one thread
+/// per entry.
+fn worker_loop(shared: Arc<(Mutex<Shared>, Condvar)>) {
     let (lock, cvar) = &*shared;
-    let mut guard = match lock.lock() {
-        Ok(guard) => guard,
-        Err(_) => return,
-    };
-    while guard.active >= guard.max_parallel {
-        guard = match cvar.wait(guard) {
-            Ok(guard) => guard,
-            Err(_) => return,
+    loop {
+        let claim = {
+            let mut guard = match lock.lock() {
+                Ok(guard) => guard,
+                Err(_) => return,
+            };
+            loop {
+                let has_queued = guard
+                    .jobs
+                    .iter()
+                    .any(|job| job.snapshot.state == JobState::Queued);
+                if !has_queued {
+                    guard.workers = guard.workers.saturating_sub(1);
+                    cvar.notify_all();
+                    return;
+                }
+                if guard.active >= guard.max_parallel {
+                    guard = match cvar.wait(guard) {
+                        Ok(guard) => guard,
+                        Err(_) => return,
+                    };
+                    continue;
+                }
+                let index = guard
+                    .jobs
+                    .iter()
+                    .position(|job| job.snapshot.state == JobState::Queued)
+                    .expect("checked above");
+                guard.jobs[index].snapshot.state = JobState::Running;
+                guard.active += 1;
+                let job = &guard.jobs[index];
+                break Claim {
+                    id: job.snapshot.id,
+                    info: job.info.clone(),
+                    selection: job.selection.clone(),
+                    out_dir: job.out_dir.clone(),
+                    template: job.template.clone(),
+                    options: job.options.clone(),
+                    cancel: job.cancel.clone(),
+                };
+            }
         };
+        run_claim(&shared, claim);
     }
-    guard.active += 1;
+}
 
-    let Some(index) = guard.jobs.iter().position(|job| job.snapshot.id == id) else {
-        guard.active = guard.active.saturating_sub(1);
-        cvar.notify_all();
-        return;
-    };
-    // A canceled job, or one whose retry already spawned a newer runner.
-    if guard.jobs[index].epoch != epoch || guard.jobs[index].snapshot.state != JobState::Queued {
-        guard.active = guard.active.saturating_sub(1);
-        cvar.notify_all();
-        return;
-    }
-    guard.jobs[index].snapshot.state = JobState::Running;
-    let (info, selection, out_dir, template, mut options, cancel) = {
-        let job = &guard.jobs[index];
-        (
-            job.info.clone(),
-            job.selection.clone(),
-            job.out_dir.clone(),
-            job.template.clone(),
-            job.options.clone(),
-            job.cancel.clone(),
-        )
-    };
-    options.cancel = Some(cancel);
-    drop(guard);
+fn run_claim(shared: &Arc<(Mutex<Shared>, Condvar)>, claim: Claim) {
+    let (lock, cvar) = &**shared;
+    let mut options = claim.options;
+    options.cancel = Some(claim.cancel);
 
-    let progress_shared = Arc::clone(&shared);
+    let progress_shared = Arc::clone(shared);
     let result = download::download_selection(
-        &selection,
-        &info,
-        &out_dir,
-        &template,
+        &claim.selection,
+        &claim.info,
+        &claim.out_dir,
+        &claim.template,
         &options,
         &mut |_label, done, total| {
             if let Ok(mut guard) = progress_shared.0.lock() {
-                if let Some(job) = guard.jobs.iter_mut().find(|job| job.snapshot.id == id) {
+                if let Some(job) = guard
+                    .jobs
+                    .iter_mut()
+                    .find(|job| job.snapshot.id == claim.id)
+                {
                     job.snapshot.done = done;
                     if total.is_some() {
                         job.snapshot.total = total;
@@ -313,7 +370,11 @@ fn run_job(shared: Arc<(Mutex<Shared>, Condvar)>, id: u64, epoch: u64) {
         Ok(guard) => guard,
         Err(_) => return,
     };
-    if let Some(job) = guard.jobs.iter_mut().find(|job| job.snapshot.id == id) {
+    if let Some(job) = guard
+        .jobs
+        .iter_mut()
+        .find(|job| job.snapshot.id == claim.id)
+    {
         match result {
             Ok(path) => {
                 job.snapshot.done = job.snapshot.total.unwrap_or(job.snapshot.done);
@@ -486,6 +547,81 @@ mod tests {
         }
 
         assert_eq!(max_running, 2, "both slots should have run together");
+        server.join().expect("server");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn raising_the_limit_starts_waiting_jobs() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("addr");
+        let server = std::thread::spawn(move || {
+            let mut sockets = Vec::new();
+            for _ in 0..3 {
+                let (mut socket, _) = listener.accept().expect("accept");
+                let mut buffer = [0u8; 2048];
+                let _ = socket.read(&mut buffer);
+                sockets.push(socket);
+            }
+            // All three must be in flight before any response is written.
+            std::thread::sleep(Duration::from_millis(150));
+            for mut socket in sockets {
+                let body = b"payload";
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                socket.write_all(header.as_bytes()).expect("header");
+                socket.write_all(body).expect("body");
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!("ytdlp-rs-queue-raise-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+
+        let queue = DownloadQueue::new(1);
+        let mut ids = Vec::new();
+        for id in ["m", "n", "o"] {
+            let (info, format) = job_info(id, format!("http://{address}/{id}"));
+            ids.push(queue.enqueue(
+                info,
+                selection_for(format),
+                dir.clone(),
+                "%(id)s.%(ext)s".into(),
+                DownloadOptions::default(),
+            ));
+        }
+        wait_for(
+            &queue,
+            ids[0],
+            |state| matches!(state, JobState::Running),
+            Duration::from_secs(10),
+        );
+        queue.set_max_parallel(3);
+
+        let mut max_running = 0usize;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let snapshots = queue.snapshot();
+            max_running = max_running.max(
+                snapshots
+                    .iter()
+                    .filter(|job| job.state == JobState::Running)
+                    .count(),
+            );
+            let done = snapshots
+                .iter()
+                .filter(|job| matches!(job.state, JobState::Done(_)))
+                .count();
+            if done == 3 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "queue timed out: {snapshots:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(max_running, 3, "raising the limit should start waiters");
+
         server.join().expect("server");
         let _ = std::fs::remove_dir_all(&dir);
     }

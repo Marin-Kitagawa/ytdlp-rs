@@ -17,8 +17,8 @@ native, fast, dependency-free binary — and a GUI that does not hide the format
 
 ## Truth constraints
 
-- This is a **vertical slice of a port**, not a complete one. yt-dlp upstream is 939
-  extractor modules / ~222k lines. The architecture here is built so extractors are added
+- This is a **vertical slice of a port**, not a complete one. yt-dlp upstream is 941
+  extractor modules / ~223k lines. The architecture here is built so extractors are added
   one module at a time behind one trait. Do not claim full coverage in product copy.
 - Extraction is best-effort and site-dependent. The UI must surface failures verbatim.
 - No DRM circumvention, no access-control bypass. Same posture as yt-dlp.
@@ -28,6 +28,11 @@ native, fast, dependency-free binary — and a GUI that does not hide the format
 
 The format selector is exposed, not hidden behind "Download". `-f` syntax is parsed and
 validated locally, so users see exactly which streams will be merged before bytes move.
+
+The desktop app is a **transfer console**, not a one-shot downloader: parallel slots with a
+user-set limit, per-job rate and ETA, aggregate throughput history, stop/retry that resumes
+from `.part`, and an event log. Adding a link opens a format sheet; nothing is silently
+auto-picked.
 
 ## Assumptions (inferred from the brief, not interviewed)
 
