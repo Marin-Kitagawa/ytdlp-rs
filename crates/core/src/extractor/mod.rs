@@ -3,6 +3,7 @@ pub mod generic;
 pub mod sites;
 pub mod sites2;
 pub mod sites3;
+pub mod sites5;
 pub mod youtube;
 
 use std::sync::{Arc, Mutex};
@@ -19,6 +20,7 @@ pub use generic::GenericExtractor;
 pub use sites::all as site_extractors;
 pub use sites2::all as site_extractors2;
 pub use sites3::all as site_extractors3;
+pub use sites5::all as site_extractors5;
 pub use youtube::YoutubeExtractor;
 
 pub struct Ctx {
@@ -114,6 +116,7 @@ static EXTRACTORS: Lazy<Vec<Box<dyn Extractor>>> = Lazy::new(|| {
     list.extend(site_extractors());
     list.extend(site_extractors2());
     list.extend(site_extractors3());
+    list.extend(site_extractors5());
     list.push(Box::new(GenericExtractor));
     list
 });
