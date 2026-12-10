@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ytdlp — six directions</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root{--paper:#EFEEE9;--ink:#171715;--muted:#6E6B63;--rule:#D2CEC3;--accent:#2F6F4E}
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--paper);color:var(--ink);font-family:"Inter",system-ui,sans-serif;padding:56px 48px 80px}
+  .frame{max-width:1360px;margin:0 auto}
+  header{display:grid;grid-template-columns:1.2fr .8fr;gap:48px;align-items:end;padding-bottom:28px;border-bottom:1px solid var(--ink)}
+  h1{font:400 56px/1.02 "Instrument Serif",Georgia,serif;letter-spacing:-.02em;max-width:16ch}
+  header .intro{font:11px/1.9 "IBM Plex Mono",ui-monospace,monospace;color:var(--muted);max-width:44ch}
+  header .intro b{color:var(--ink);font-weight:500}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:34px;margin-top:34px}
+  .card{display:flex;flex-direction:column;border-top:1px solid var(--ink);padding-top:14px}
+  .card:nth-child(3n){grid-column:span 1}
+  .shot{position:relative;display:block;overflow:hidden;background:#DAD8D1;border:1px solid var(--rule);height:412px}
+  .shot iframe{width:1440px;height:900px;border:0;transform:scale(.455);transform-origin:top left;pointer-events:none}
+  .shot .open{position:absolute;inset:0;display:flex;align-items:flex-end;justify-content:flex-end;padding:10px;text-decoration:none;background:transparent}
+  .shot .open span{background:var(--ink);color:var(--paper);font:500 10px/1 "Inter",sans-serif;padding:7px 10px;opacity:0;transition:opacity .15s}
+  .shot:hover .open span{opacity:1}
+  .meta{display:flex;gap:16px;align-items:baseline;margin-top:14px}
+  .num{font:400 26px/1 "Instrument Serif",serif;color:var(--muted);min-width:34px}
+  .meta h2{font:600 17px/1.2 "Inter",sans-serif;letter-spacing:-.01em}
+  .meta .dir{font:10px/1 "IBM Plex Mono",monospace;color:var(--muted);margin-left:auto}
+  .desc{margin-top:8px;font:11.5px/1.7 "Inter",sans-serif;color:var(--muted);max-width:56ch}
+  .bottom{display:flex;align-items:center;gap:16px;margin-top:12px}
+  .sw{display:flex;gap:4px}
+  .sw i{width:12px;height:12px;display:block;border:1px solid rgba(0,0,0,.12)}
+  .feat{font:9.5px/1.5 "IBM Plex Mono",monospace;color:var(--muted)}
+  .feat b{color:var(--ink);font-weight:500}
+  footer{margin-top:44px;padding-top:18px;border-top:1px solid var(--rule);display:flex;justify-content:space-between;gap:24px;font:10px/1.7 "IBM Plex Mono",monospace;color:var(--muted)}
+  footer b{color:var(--ink);font-weight:500}
+  @media (max-width:900px){body{padding:28px 20px}.grid{grid-template-columns:1fr}header{grid-template-columns:1fr;gap:18px}h1{font-size:40px}.shot iframe{transform:scale(.26)}}
+</style>
+</head>
+<body>
+<div class="frame">
+  <header>
+    <h1>Six ways to run a download queue</h1>
+    <div class="intro"><b>Same product, six visual worlds.</b> Each mockup shows the same six-job queue, a four-slot parallel limit, resume state, and an add-link flow with format selection. Open one full size, then pick a number.<br><br>Built for the GPUI Kit desktop app; the queue engine underneath is already real.</div>
+  </header>
+
+  <div class="grid">
+    <article class="card">
+      <a class="shot" href="01-newsroom.html" target="_blank"><iframe src="01-newsroom.html" loading="lazy" title="Newsroom preview"></iframe><span class="open"><span>Open full size</span></span></a>
+      <div class="meta"><span class="num">01</span><h2>Newsroom</h2><span class="dir">EDITORIAL DESK</span></div>
+      <p class="desc">A warm paper desk for people who read their queue like a wire service. Fraunces masthead, a ledger table, live ticker, and a right rail of slots and the day's totals.</p>
+      <div class="bottom"><div class="sw"><i style="background:#F4EFE4"></i><i style="background:#C2410C"></i><i style="background:#0F5C5C"></i><i style="background:#17140E"></i></div><div class="feat"><b>Table + ticker</b> · slots rail · schedule</div></div>
+    </article>
+
+    <article class="card">
+      <a class="shot" href="02-console.html" target="_blank"><iframe src="02-console.html" loading="lazy" title="Console preview"></iframe><span class="open"><span>Open full size</span></span></a>
+      <div class="meta"><span class="num">02</span><h2>Transfer Console</h2><span class="dir">INSTRUMENT PANEL</span></div>
+      <p class="desc">The queue as hardware. Phosphor on near-black, four physical slots, segmented transfer meters, a throughput history, an event log, and a command line at the bottom.</p>
+      <div class="bottom"><div class="sw"><i style="background:#080B09"></i><i style="background:#B7F171"></i><i style="background:#FFB454"></i><i style="background:#E7F2E6"></i></div><div class="feat"><b>Slots + meters</b> · per-job caps · event log</div></div>
+    </article>
+
+    <article class="card">
+      <a class="shot" href="03-studio.html" target="_blank"><iframe src="03-studio.html" loading="lazy" title="Studio preview"></iframe><span class="open"><span>Open full size</span></span></a>
+      <div class="meta"><span class="num">03</span><h2>Studio</h2><span class="dir">MEDIA LIBRARY</span></div>
+      <p class="desc">A warm cinema library. One hero for what is downloading now, cover art for everything else, a queue that reads like a shelf, and a night window in the right rail.</p>
+      <div class="bottom"><div class="sw"><i style="background:#131010"></i><i style="background:#E0A458"></i><i style="background:#8FA98A"></i><i style="background:#F2E9DB"></i></div><div class="feat"><b>Cover art</b> · now-downloading hero · library shelf</div></div>
+    </article>
+
+    <article class="card">
+      <a class="shot" href="04-ledger.html" target="_blank"><iframe src="04-ledger.html" loading="lazy" title="Ledger preview"></iframe><span class="open"><span>Open full size</span></span></a>
+      <div class="meta"><span class="num">04</span><h2>Ledger</h2><span class="dir">SWISS BRUTALIST</span></div>
+      <p class="desc">Black rules, oversized numerals, one red signal. The queue is a printed ledger; every control is a hard square, every number is tabular, and the totals are impossible to miss.</p>
+      <div class="bottom"><div class="sw"><i style="background:#FFFFFF"></i><i style="background:#E10600"></i><i style="background:#0A0A0A"></i><i style="background:#F4F4F2"></i></div><div class="feat"><b>Dense ledger</b> · totals block · keyboard strip</div></div>
+    </article>
+
+    <article class="card">
+      <a class="shot" href="05-atlas.html" target="_blank"><iframe src="05-atlas.html" loading="lazy" title="Atlas preview"></iframe><span class="open"><span>Open full size</span></span></a>
+      <div class="meta"><span class="num">05</span><h2>Atlas</h2><span class="dir">PRODUCTIVITY WORKSPACE</span></div>
+      <p class="desc">A cool, quiet workspace: cards for the two active jobs, a waiting table, a week strip, a schedule window, and a side drawer for adding links and choosing formats.</p>
+      <div class="bottom"><div class="sw"><i style="background:#F5F6F8"></i><i style="background:#2F5BEA"></i><i style="background:#0E9F6E"></i><i style="background:#15171C"></i></div><div class="feat"><b>Week strip</b> · smart filters · add drawer</div></div>
+    </article>
+
+    <article class="card">
+      <a class="shot" href="06-paper.html" target="_blank"><iframe src="06-paper.html" loading="lazy" title="Paper preview"></iframe><span class="open"><span>Open full size</span></span></a>
+      <div class="meta"><span class="num">06</span><h2>Paper</h2><span class="dir">STATIONERY MINIMAL</span></div>
+      <p class="desc">A list and a page. Off-white stock, a serif title, one deep green mark, and the detail pane does the talking: streams, output template, and the resume note.</p>
+      <div class="bottom"><div class="sw"><i style="background:#FAF9F5"></i><i style="background:#2F6F4E"></i><i style="background:#1B1B18"></i><i style="background:#E1DCD1"></i></div><div class="feat"><b>List + detail</b> · streams panel · quiet states</div></div>
+    </article>
+  </div>
+
+  <footer><span><b>Pick a number.</b> The chosen direction gets implemented in GPUI Kit with the real queue, add modal, and parallel limit.</span><span>ytdlp-rs · 10 Dec 2026</span></footer>
+</div>
+</body>
+</html>

@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ytdlp — Download Desk</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,600&family=Inter:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --paper:#F4EFE4; --paper-2:#EAE3D4; --ink:#17140E; --muted:#6E6555;
+    --rule:#D5CBB8; --rule-strong:#B9AD97; --accent:#C2410C; --data:#0F5C5C;
+    --done:#3F6B4A; --warn:#9A5B00; --bad:#A32020;
+    --sans:"Inter",system-ui,sans-serif; --serif:"Fraunces",Georgia,serif;
+    --mono:"IBM Plex Mono",ui-monospace,monospace;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%}
+  body{background:#2A251D;font-family:var(--sans);color:var(--ink);display:grid;place-items:center;padding:24px}
+  .window{width:1440px;height:900px;background:var(--paper);border:1px solid #17140E;display:flex;flex-direction:column;overflow:hidden}
+  .chrome{height:34px;background:var(--paper-2);border-bottom:1px solid var(--rule);display:flex;align-items:center;padding:0 12px;gap:10px;font:11px/1 var(--mono);color:var(--muted)}
+  .lights{display:flex;gap:6px}.lights i{width:9px;height:9px;border:1px solid var(--rule-strong);border-radius:50%;display:block}
+  .chrome .file{color:var(--ink)}
+  .chrome .right{margin-left:auto;display:flex;gap:14px}
+  .masthead{height:86px;border-bottom:1px solid var(--ink);display:flex;align-items:center;padding:0 28px;gap:28px}
+  .brand{display:flex;align-items:baseline;gap:10px}
+  .brand b{font:600 34px/1 var(--serif);letter-spacing:-.02em}
+  .brand span{font:500 10px/1 var(--mono);letter-spacing:.14em;color:var(--muted)}
+  .date{font:11px/1.4 var(--mono);color:var(--muted);border-left:1px solid var(--rule-strong);padding-left:22px}
+  .ticker{display:flex;align-items:center;gap:10px;margin-left:8px;font:11px/1 var(--mono);color:var(--data)}
+  .ticker .dot{width:6px;height:6px;background:var(--data);border-radius:50%}
+  .actions{margin-left:auto;display:flex;align-items:center;gap:14px}
+  .btn{border:1px solid var(--ink);background:transparent;color:var(--ink);font:500 12px/1 var(--sans);padding:10px 14px;cursor:pointer}
+  .btn:hover{background:var(--ink);color:var(--paper)}
+  .btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+  .btn.primary:hover{background:#9A3208;border-color:#9A3208}
+  .btn.text{border:0;padding:6px 2px;color:var(--muted)}
+  .btn.text:hover{background:transparent;color:var(--ink);text-decoration:underline}
+  .body{flex:1;display:grid;grid-template-columns:186px 1fr 292px;min-height:0}
+  .nav{border-right:1px solid var(--rule);padding:22px 0;display:flex;flex-direction:column;gap:2px}
+  .nav a{display:flex;align-items:center;gap:10px;padding:9px 20px;font:500 12px/1 var(--sans);color:var(--ink);text-decoration:none;border-left:2px solid transparent}
+  .nav a:hover{background:var(--paper-2)}
+  .nav a.on{border-left-color:var(--accent);background:var(--paper-2)}
+  .nav a .n{margin-left:auto;font:11px/1 var(--mono);color:var(--muted)}
+  .nav .sep{height:1px;background:var(--rule);margin:14px 20px}
+  .nav .label{font:10px/1 var(--mono);letter-spacing:.12em;color:var(--muted);padding:0 20px 8px}
+  .main{min-width:0;display:flex;flex-direction:column}
+  .filters{height:52px;display:flex;align-items:center;gap:20px;padding:0 24px;border-bottom:1px solid var(--rule)}
+  .tab{font:500 12px/1 var(--sans);color:var(--muted);background:none;border:0;padding:6px 0;cursor:pointer;position:relative}
+  .tab .c{font:10px/1 var(--mono);margin-left:5px}
+  .tab.on{color:var(--ink)}
+  .tab.on::after{content:"";position:absolute;left:0;right:0;bottom:-13px;height:2px;background:var(--accent)}
+  .search{margin-left:auto;display:flex;align-items:center;gap:8px;border:1px solid var(--rule-strong);padding:7px 10px;width:220px;color:var(--muted)}
+  .search input{border:0;background:none;outline:none;font:12px/1 var(--sans);color:var(--ink);width:100%}
+  .thead,.row{display:grid;grid-template-columns:26px 40px minmax(180px,1fr) 92px 70px 128px 70px 58px 92px 56px;gap:10px;align-items:center;padding:0 20px}
+  .thead{height:34px;border-bottom:1px solid var(--ink);font:10px/1 var(--mono);letter-spacing:.1em;color:var(--muted)}
+  .rows{flex:1;overflow:auto}
+  .row{height:70px;border-bottom:1px solid var(--rule)}
+  .row:hover{background:var(--paper-2)}
+  .row.paused{background:rgba(194,65,12,.04)}
+  .check{width:13px;height:13px;border:1px solid var(--rule-strong);background:transparent}
+  .cover{width:40px;height:40px;display:grid;place-items:center;font:600 15px/1 var(--serif);border:1px solid rgba(23,20,14,.18)}
+  .c1{background:#DCE6E2;color:#0F5C5C}.c2{background:#EADFC9;color:#7A4B12}.c3{background:#DEDCE8;color:#4B3F6B}
+  .c4{background:#E6DCD5;color:#6B3A2E}.c5{background:#D9E0D6;color:#3F5A44}.c6{background:#E3E0D3;color:#5B5636}
+  .title{min-width:0}
+  .title b{display:block;font:500 13px/1.35 var(--sans);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .title span{display:block;font:10.5px/1.5 var(--mono);color:var(--muted);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .fmt{font:11px/1.5 var(--mono);color:var(--ink)}
+  .fmt em{display:block;font-style:normal;color:var(--muted);font-size:10px}
+  .size{font:11px/1 var(--mono);text-align:right}
+  .prog{display:flex;align-items:center;gap:8px}
+  .bar{flex:1;height:5px;background:var(--paper-2);border:1px solid var(--rule);position:relative}
+  .bar i{position:absolute;inset:0 auto 0 0;background:var(--data)}
+  .bar.warn i{background:var(--warn)}.bar.bad i{background:var(--bad)}.bar.done i{background:var(--done)}
+  .pct{font:10.5px/1 var(--mono);color:var(--muted);width:34px;text-align:right}
+  .speed{font:11px/1 var(--mono);color:var(--muted);text-align:right}
+  .eta{font:11px/1 var(--mono);color:var(--muted);text-align:right}
+  .state{font:10px/1 var(--mono);letter-spacing:.06em;text-align:right}
+  .state.down{color:var(--data)}.state.q{color:var(--muted)}.state.done{color:var(--done)}.state.fail{color:var(--bad)}.state.pause{color:var(--warn)}
+  .rowacts{display:flex;gap:6px;justify-content:flex-end;opacity:0;transition:opacity .15s}
+  .row:hover .rowacts{opacity:1}
+  .icon{width:22px;height:22px;border:1px solid var(--rule-strong);display:grid;place-items:center;background:transparent;cursor:pointer;color:var(--ink)}
+  .icon:hover{background:var(--ink);color:var(--paper)}
+  .icon svg{width:11px;height:11px;fill:none;stroke:currentColor;stroke-width:1.6}
+  .rail{border-left:1px solid var(--rule);padding:22px 22px 0;display:flex;flex-direction:column;gap:24px;overflow:auto}
+  .rail h3{font:10px/1 var(--mono);letter-spacing:.12em;color:var(--muted);margin-bottom:12px}
+  .slots{display:flex;gap:6px}
+  .slot{flex:1;height:44px;border:1px solid var(--rule-strong);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;font:9px/1 var(--mono);color:var(--muted)}
+  .slot i{width:8px;height:8px;border-radius:50%;background:var(--rule-strong)}
+  .slot.on{border-color:var(--data)}.slot.on i{background:var(--data)}
+  .slot.on span{color:var(--data)}
+  .big{font:600 30px/1 var(--serif);letter-spacing:-.02em}
+  .big small{font:400 12px/1 var(--sans);color:var(--muted);letter-spacing:0;margin-left:4px}
+  .kv{display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--rule);font:11px/1 var(--mono);color:var(--muted)}
+  .kv b{color:var(--ink);font-weight:500}
+  .next{display:flex;gap:10px;padding:8px 0;border-bottom:1px solid var(--rule)}
+  .next .cover{width:28px;height:28px;font-size:11px}
+  .next div{min-width:0}
+  .next b{display:block;font:500 11.5px/1.3 var(--sans);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .next span{font:9.5px/1.4 var(--mono);color:var(--muted)}
+  .sched{border:1px solid var(--rule-strong);padding:12px}
+  .sched .time{font:500 12px/1 var(--mono)}
+  .sched p{font:10.5px/1.5 var(--sans);color:var(--muted);margin-top:6px}
+  .foot{height:30px;border-top:1px solid var(--ink);display:flex;align-items:center;gap:18px;padding:0 24px;font:10px/1 var(--mono);color:var(--muted)}
+  .foot .right{margin-left:auto;display:flex;gap:18px}
+  .modal{position:fixed;inset:0;background:rgba(23,20,14,.55);display:none;place-items:center;z-index:9}
+  .modal.open{display:grid}
+  .sheet{width:780px;background:var(--paper);border:1px solid var(--ink);max-height:84vh;display:flex;flex-direction:column}
+  .sheet header{display:flex;align-items:center;justify-content:space-between;padding:18px 22px;border-bottom:1px solid var(--ink)}
+  .sheet header b{font:600 20px/1 var(--serif)}
+  .sheet .inner{padding:20px 22px;display:flex;flex-direction:column;gap:16px;overflow:auto}
+  .field{display:flex;gap:10px}
+  .field input{flex:1;border:1px solid var(--rule-strong);background:#FBF8F1;padding:11px 12px;font:12px/1 var(--mono);outline:none}
+  .field input:focus{border-color:var(--ink)}
+  .fmt-table{border:1px solid var(--rule-strong)}
+  .fmt-row{display:grid;grid-template-columns:1fr 92px 90px 70px;gap:10px;padding:10px 12px;border-bottom:1px solid var(--rule);font:11px/1.4 var(--mono);align-items:center;cursor:pointer}
+  .fmt-row:last-child{border-bottom:0}
+  .fmt-row:hover{background:var(--paper-2)}
+  .fmt-row.on{background:var(--paper-2);box-shadow:inset 3px 0 0 var(--accent)}
+  .fmt-row b{font:500 12px/1 var(--sans)}
+  .fmt-row small{color:var(--muted)}
+  .opts{display:flex;gap:8px;flex-wrap:wrap}
+  .opt{border:1px solid var(--rule-strong);padding:7px 10px;font:10.5px/1 var(--mono);color:var(--muted);cursor:pointer;background:transparent}
+  .opt.on{background:var(--ink);color:var(--paper);border-color:var(--ink)}
+  .sheet footer{display:flex;align-items:center;justify-content:space-between;padding:16px 22px;border-top:1px solid var(--ink)}
+  .sheet footer .note{font:10.5px/1.5 var(--sans);color:var(--muted);max-width:380px}
+</style>
+</head>
+<body>
+<div class="window">
+  <div class="chrome">
+    <div class="lights"><i></i><i></i><i></i></div>
+    <span class="file">ytdlp — Download Desk</span>
+    <div class="right"><span>4.2 MB/s</span><span>3.1 GB free</span><span>v0.2.0</span></div>
+  </div>
+
+  <div class="masthead">
+    <div class="brand"><b>ytdlp</b><span>DOWNLOAD DESK</span></div>
+    <div class="date">THU 10 DEC 2026<br>18:42 LOCAL</div>
+    <div class="ticker"><span class="dot"></span>LIVE · 2 active · 4.2 MB/s · 6 in queue</div>
+    <div class="actions">
+      <button class="btn" onclick="document.getElementById('add').classList.add('open')">Add download</button>
+      <button class="btn text">Settings</button>
+    </div>
+  </div>
+
+  <div class="body">
+    <nav class="nav">
+      <a class="on" href="#">Queue <span class="n">6</span></a>
+      <a href="#">Scheduled <span class="n">2</span></a>
+      <a href="#">History <span class="n">184</span></a>
+      <div class="sep"></div>
+      <div class="label">COLLECTIONS</div>
+      <a href="#">Films <span class="n">42</span></a>
+      <a href="#">Music <span class="n">96</span></a>
+      <a href="#">Reference <span class="n">31</span></a>
+      <div class="sep"></div>
+      <a href="#">Failed <span class="n">1</span></a>
+      <a href="#">Settings</a>
+    </nav>
+
+    <main class="main">
+      <div class="filters">
+        <button class="tab on">All <span class="c">6</span></button>
+        <button class="tab">Active <span class="c">2</span></button>
+        <button class="tab">Queued <span class="c">1</span></button>
+        <button class="tab">Paused <span class="c">1</span></button>
+        <button class="tab">Done <span class="c">1</span></button>
+        <button class="tab">Failed <span class="c">1</span></button>
+        <div class="search">
+          <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="5" cy="5" r="3.5"/><path d="M8 8l3 3"/></svg>
+          <input placeholder="Search queue">
+        </div>
+      </div>
+
+      <div class="thead">
+        <span></span><span></span><span>TITLE</span><span>FORMAT</span><span style="text-align:right">SIZE</span><span>PROGRESS</span><span style="text-align:right">SPEED</span><span style="text-align:right">ETA</span><span style="text-align:right">STATE</span><span></span>
+      </div>
+
+      <div class="rows">
+        <div class="row">
+          <span class="check"></span>
+          <span class="cover c1">J</span>
+          <div class="title"><b>Jilla — Tamil full movie (remastered)</b><span>youtube · 2:49:24 · 1080p · AV1 + Opus</span></div>
+          <div class="fmt">137+251<em>merge · mkv</em></div>
+          <div class="size">2.9 GB</div>
+          <div class="prog"><span class="bar"><i style="width:42%"></i></span><span class="pct">42%</span></div>
+          <div class="speed">4.2 MB/s</div>
+          <div class="eta">6m 12s</div>
+          <div class="state down">DOWNLOADING</div>
+          <div class="rowacts"><button class="icon" title="Pause"><svg viewBox="0 0 12 12"><path d="M4 2v8M8 2v8"/></svg></button><button class="icon" title="Remove"><svg viewBox="0 0 12 12"><path d="M2 2l8 8M10 2l-8 8"/></svg></button></div>
+        </div>
+
+        <div class="row">
+          <span class="check"></span>
+          <span class="cover c2">S</span>
+          <div class="title"><b>Sprite Fright — Blender Open Movie</b><span>youtube · 10:37 · 2160p · VP9</span></div>
+          <div class="fmt">315<em>webm · 4K</em></div>
+          <div class="size">1.2 GB</div>
+          <div class="prog"><span class="bar"><i style="width:8%"></i></span><span class="pct">8%</span></div>
+          <div class="speed">1.1 MB/s</div>
+          <div class="eta">17m 04s</div>
+          <div class="state down">DOWNLOADING</div>
+          <div class="rowacts"><button class="icon" title="Pause"><svg viewBox="0 0 12 12"><path d="M4 2v8M8 2v8"/></svg></button><button class="icon" title="Remove"><svg viewBox="0 0 12 12"><path d="M2 2l8 8M10 2l-8 8"/></svg></button></div>
+        </div>
+
+        <div class="row">
+          <span class="check"></span>
+          <span class="cover c3">K</span>
+          <div class="title"><b>KEXP — Live at the Crystal Ballroom</b><span>youtube · 1:02:10 · HLS 1080p</span></div>
+          <div class="fmt">hls-1080<em>m3u8 · 4 workers</em></div>
+          <div class="size">1.8 GB</div>
+          <div class="prog"><span class="bar"><i style="width:0%"></i></span><span class="pct">—</span></div>
+          <div class="speed">—</div>
+          <div class="eta">—</div>
+          <div class="state q">QUEUED #1</div>
+          <div class="rowacts"><button class="icon" title="Start now"><svg viewBox="0 0 12 12"><path d="M3 2l7 4-7 4z"/></svg></button><button class="icon" title="Remove"><svg viewBox="0 0 12 12"><path d="M2 2l8 8M10 2l-8 8"/></svg></button></div>
+        </div>
+
+        <div class="row paused">
+          <span class="check"></span>
+          <span class="cover c4">B</span>
+          <div class="title"><b>Big Buck Bunny</b><span>peertube · 9:56 · 1080p · H.264</span></div>
+          <div class="fmt">1080p<em>mp4</em></div>
+          <div class="size">642 MB</div>
+          <div class="prog"><span class="bar warn"><i style="width:68%"></i></span><span class="pct">68%</span></div>
+          <div class="speed">paused</div>
+          <div class="eta">—</div>
+          <div class="state pause">PAUSED</div>
+          <div class="rowacts"><button class="icon" title="Resume"><svg viewBox="0 0 12 12"><path d="M3 2l7 4-7 4z"/></svg></button><button class="icon" title="Remove"><svg viewBox="0 0 12 12"><path d="M2 2l8 8M10 2l-8 8"/></svg></button></div>
+        </div>
+
+        <div class="row">
+          <span class="check"></span>
+          <span class="cover c5">L</span>
+          <div class="title"><b>Lo-fi beats to study to — 3 hour mix</b><span>youtube · 3:01:12 · audio only</span></div>
+          <div class="fmt">251<em>opus · 143k</em></div>
+          <div class="size">84 MB</div>
+          <div class="prog"><span class="bar done"><i style="width:100%"></i></span><span class="pct">100%</span></div>
+          <div class="speed">—</div>
+          <div class="eta">2m ago</div>
+          <div class="state done">DONE</div>
+          <div class="rowacts"><button class="icon" title="Show file"><svg viewBox="0 0 12 12"><path d="M1 3h4l1 2h5v5H1z"/></svg></button></div>
+        </div>
+
+        <div class="row">
+          <span class="check"></span>
+          <span class="cover c6">V</span>
+          <div class="title"><b>The New Vimeo Player — staff pick</b><span>vimeo · 1:02 · 720p · DRM protected</span></div>
+          <div class="fmt">dash<em>cenc</em></div>
+          <div class="size">—</div>
+          <div class="prog"><span class="bar bad"><i style="width:100%"></i></span><span class="pct">—</span></div>
+          <div class="speed">—</div>
+          <div class="eta">—</div>
+          <div class="state fail">FAILED · DRM</div>
+          <div class="rowacts"><button class="icon" title="Retry"><svg viewBox="0 0 12 12"><path d="M10 6a4 4 0 1 1-1.2-2.8M10 1v3H7"/></svg></button><button class="icon" title="Remove"><svg viewBox="0 0 12 12"><path d="M2 2l8 8M10 2l-8 8"/></svg></button></div>
+        </div>
+      </div>
+    </main>
+
+    <aside class="rail">
+      <section>
+        <h3>PARALLEL SLOTS</h3>
+        <div class="slots">
+          <div class="slot on"><i></i><span>JILLA</span></div>
+          <div class="slot on"><i></i><span>SPRITE</span></div>
+          <div class="slot"><i></i><span>FREE</span></div>
+          <div class="slot"><i></i><span>FREE</span></div>
+        </div>
+        <div style="display:flex;justify-content:space-between;margin-top:10px;font:10px/1 var(--mono);color:var(--muted)"><span>LIMIT 4</span><span style="color:var(--ink);cursor:pointer">Change</span></div>
+      </section>
+
+      <section>
+        <h3>TODAY</h3>
+        <div class="big">24.6 <small>GB</small></div>
+        <div style="margin-top:12px">
+          <div class="kv"><span>Downloaded</span><b>18 jobs</b></div>
+          <div class="kv"><span>Average speed</span><b>3.8 MB/s</b></div>
+          <div class="kv"><span>Time saved</span><b>4h 12m</b></div>
+          <div class="kv" style="border-bottom:0"><span>Failed</span><b style="color:var(--bad)">1</b></div>
+        </div>
+      </section>
+
+      <section>
+        <h3>NEXT UP</h3>
+        <div class="next"><span class="cover c3">K</span><div><b>KEXP — Live at the Crystal Ballroom</b><span>1.8 GB · HLS 1080p</span></div></div>
+        <div class="next"><span class="cover c2">S</span><div><b>Spring — Blender Open Movie</b><span>820 MB · 2160p</span></div></div>
+        <div class="next" style="border-bottom:0"><span class="cover c5">A</span><div><b>Aphex Twin — Selected Ambient Works</b><span>1.1 GB · FLAC</span></div></div>
+      </section>
+
+      <section>
+        <h3>SCHEDULED WINDOW</h3>
+        <div class="sched">
+          <div class="time">23:00 — 07:00</div>
+          <p>Night queue starts after the window opens. 2 jobs held.</p>
+        </div>
+      </section>
+
+      <section style="margin-bottom:22px">
+        <h3>WATCHING CLIPBOARD</h3>
+        <div class="kv" style="border-bottom:0"><span>On</span><b>youtube.com</b></div>
+      </section>
+    </aside>
+  </div>
+
+  <div class="foot">
+    <span>CONNECTED</span><span>4.2 MB/s ↓</span><span>0 B/s ↑</span><span>3.1 GB free of 1.8 TB</span>
+    <div class="right"><span>Space pause · ⌘V add · ⌘K search</span><span>ytdlp 0.2.0</span></div>
+  </div>
+</div>
+
+<div class="modal" id="add">
+  <div class="sheet">
+    <header><b>Add to the desk</b><button class="btn text" onclick="document.getElementById('add').classList.remove('open')">Close</button></header>
+    <div class="inner">
+      <div class="field">
+        <input value="https://www.youtube.com/watch?v=4TqZZrLD6jI" spellcheck="false">
+        <button class="btn">Fetch</button>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:baseline">
+        <div><div style="font:500 13px/1.3 var(--sans)">Jilla — Tamil full movie (remastered)</div><div style="font:10.5px/1.6 var(--mono);color:var(--muted)">Super Good Films · 2:49:24 · 23 formats · merge required</div></div>
+        <button class="btn text">Paste from clipboard</button>
+      </div>
+      <div class="fmt-table">
+        <div class="fmt-row"><div><b>2160p · AV1</b><br><small>137+251 · mkv · HDR</small></div><span>2.9 GB</span><span>4K</span><span>merge</span></div>
+        <div class="fmt-row on"><div><b>1080p · H.264</b><br><small>137+140 · mp4 · SDR</small></div><span>2.8 GB</span><span>1080p</span><span>merge</span></div>
+        <div class="fmt-row"><div><b>720p · H.264</b><br><small>136+140 · mp4</small></div><span>1.1 GB</span><span>720p</span><span>merge</span></div>
+        <div class="fmt-row"><div><b>Audio · Opus</b><br><small>251 · webm · 143k</small></div><span>174 MB</span><span>audio</span><span>single</span></div>
+      </div>
+      <div class="opts">
+        <button class="opt on">Subtitles</button>
+        <button class="opt on">Thumbnail</button>
+        <button class="opt">Metadata</button>
+        <button class="opt">SponsorBlock</button>
+        <button class="opt">Chapter split</button>
+      </div>
+    </div>
+    <footer>
+      <div class="note">Saves to <b>D:\Media\Films</b> · resumes if interrupted · 4 parallel slots available</div>
+      <div style="display:flex;gap:10px"><button class="btn">Schedule</button><button class="btn primary">Add to queue</button></div>
+    </footer>
+  </div>
+</div>
+</body>
+</html>

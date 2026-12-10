@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ytdlp — Atlas</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;1,6..72,400&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --bg:#F5F6F8; --card:#FFFFFF; --ink:#15171C; --muted:#697180; --line:#E3E6EB; --line-2:#CDD2DA;
+    --blue:#2F5BEA; --blue-soft:#E8EDFF; --green:#0E9F6E; --amber:#B45309; --red:#C2382E;
+    --sans:"Inter Tight",system-ui,sans-serif; --serif:"Newsreader",Georgia,serif;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:#E9EBEF;font-family:var(--sans);color:var(--ink);display:grid;place-items:center;padding:24px}
+  .window{width:1440px;height:900px;background:var(--bg);border:1px solid var(--line-2);display:flex;flex-direction:column;overflow:hidden}
+  .chrome{height:32px;background:#FBFBFC;border-bottom:1px solid var(--line);display:flex;align-items:center;padding:0 14px;gap:10px;font:11px/1 var(--sans);color:var(--muted)}
+  .chrome .dots{display:flex;gap:5px}.chrome .dots i{width:8px;height:8px;border-radius:50%;background:var(--line-2)}
+  .chrome .right{margin-left:auto;display:flex;gap:16px}
+  .app{flex:1;display:grid;grid-template-columns:228px 1fr;min-height:0}
+  .side{background:#FBFBFC;border-right:1px solid var(--line);display:flex;flex-direction:column;padding:18px 14px 0}
+  .brand{display:flex;align-items:center;gap:9px;padding:0 8px 18px}
+  .brand .mark{width:26px;height:26px;border-radius:7px;background:var(--ink);color:#fff;display:grid;place-items:center;font:600 12px/1 var(--sans)}
+  .brand b{font:600 14px/1 var(--sans)}
+  .brand span{font:10px/1 var(--sans);color:var(--muted);display:block;margin-top:3px}
+  .nav{display:flex;flex-direction:column;gap:2px}
+  .nav a{display:flex;align-items:center;gap:9px;padding:8px 10px;border-radius:7px;text-decoration:none;color:var(--ink);font:500 12px/1 var(--sans)}
+  .nav a:hover{background:#F0F2F6}
+  .nav a.on{background:var(--blue-soft);color:var(--blue)}
+  .nav .n{margin-left:auto;font:11px/1 var(--sans);color:var(--muted)}
+  .nav a.on .n{color:var(--blue)}
+  .nav .lbl{font:600 9px/1 var(--sans);letter-spacing:.13em;color:var(--muted);padding:16px 10px 8px}
+  .storage{margin-top:auto;padding:14px 10px 18px;border-top:1px solid var(--line)}
+  .storage .row{display:flex;justify-content:space-between;font:10px/1.4 var(--sans);color:var(--muted)}
+  .storage .row b{color:var(--ink);font-weight:500}
+  .storage .track{height:4px;background:#E7EAF0;border-radius:2px;margin-top:8px;overflow:hidden}
+  .storage .track i{display:block;height:100%;width:62%;background:var(--ink)}
+  .main{min-width:0;display:flex;flex-direction:column}
+  .top{height:64px;background:#fff;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:16px;padding:0 24px}
+  .top h1{font:600 19px/1 var(--sans);letter-spacing:-.01em}
+  .top .count{font:11px/1 var(--sans);color:var(--muted);background:#F1F3F7;padding:5px 7px;border-radius:5px}
+  .search{margin-left:14px;display:flex;align-items:center;gap:8px;background:#F5F6F9;border:1px solid var(--line);border-radius:8px;padding:7px 10px;width:280px;color:var(--muted)}
+  .search input{border:0;background:none;outline:none;font:11px/1 var(--sans);width:100%;color:var(--ink)}
+  .kbd{font:9px/1 var(--sans);border:1px solid var(--line-2);border-radius:4px;padding:3px 5px;color:var(--muted)}
+  .top .right{margin-left:auto;display:flex;align-items:center;gap:12px}
+  .par{display:flex;align-items:center;gap:8px;font:10.5px/1 var(--sans);color:var(--muted)}
+  .par .stp{display:flex;align-items:center;border:1px solid var(--line);border-radius:6px;overflow:hidden;background:#fff}
+  .par .stp button{width:24px;height:26px;border:0;background:#fff;cursor:pointer;color:var(--ink);font:500 13px/1 var(--sans)}
+  .par .stp button:hover{background:#F1F3F7}
+  .par .stp .v{width:24px;text-align:center;font:600 12px/1 var(--sans)}
+  .btn{border:1px solid var(--line-2);background:#fff;color:var(--ink);font:500 11px/1 var(--sans);padding:9px 12px;border-radius:7px;cursor:pointer}
+  .btn:hover{border-color:var(--ink)}
+  .btn.primary{background:var(--blue);border-color:var(--blue);color:#fff}
+  .btn.primary:hover{background:#2549C4}
+  .content{flex:1;display:grid;grid-template-columns:1fr 320px;min-height:0}
+  .scroll{padding:22px 24px 0;overflow:auto}
+  .sect{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:10px}
+  .sect h2{font:600 12px/1 var(--sans);color:var(--muted);letter-spacing:.04em;text-transform:uppercase}
+  .sect a{font:11px/1 var(--sans);color:var(--muted);text-decoration:none}
+  .sect a:hover{color:var(--ink)}
+  .cards{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:22px}
+  .card{background:#fff;border:1px solid var(--line);border-radius:10px;padding:14px;display:flex;flex-direction:column;gap:12px}
+  .card .head{display:flex;gap:12px;align-items:flex-start}
+  .art{width:54px;height:54px;border-radius:8px;display:grid;place-items:center;font:500 18px/1 var(--serif);flex:none}
+  .a1{background:#E8EDFF;color:#2F5BEA}.a2{background:#E6F5EF;color:#0E9F6E}.a3{background:#FBEFE3;color:#B45309}.a4{background:#F1E9FB;color:#6B3FA0}
+  .card .tt{min-width:0;flex:1}
+  .card .tt b{display:block;font:600 12.5px/1.35 var(--sans);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .card .tt span{display:block;font:10px/1.6 var(--sans);color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .tag{font:500 9px/1 var(--sans);padding:4px 6px;border-radius:4px;background:#E6F5EF;color:var(--green)}
+  .tag.pause{background:#FBEFE3;color:var(--amber)}
+  .bar{height:4px;background:#EEF0F4;border-radius:2px;overflow:hidden}
+  .bar i{display:block;height:100%;background:var(--blue)}
+  .bar.g i{background:var(--green)}.bar.a i{background:var(--amber)}
+  .nums{display:flex;justify-content:space-between;font:10px/1 var(--sans);color:var(--muted)}
+  .nums b{color:var(--ink);font-weight:500}
+  .card .acts{display:flex;gap:6px;justify-content:flex-end}
+  .ic{width:24px;height:24px;border:1px solid var(--line);border-radius:6px;background:#fff;color:var(--muted);display:grid;place-items:center;cursor:pointer}
+  .ic:hover{color:var(--ink);border-color:var(--line-2)}
+  .ic svg{width:10px;height:10px;fill:none;stroke:currentColor;stroke-width:1.6}
+  .table{background:#fff;border:1px solid var(--line);border-radius:10px;overflow:hidden;margin-bottom:22px}
+  .tr{display:grid;grid-template-columns:1fr 120px 92px 118px 92px;gap:12px;align-items:center;padding:11px 14px;border-bottom:1px solid var(--line)}
+  .tr:last-child{border-bottom:0}
+  .tr:hover{background:#FAFBFC}
+  .tr .tt b{display:block;font:500 11.5px/1.35 var(--sans);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .tr .tt span{font:9.5px/1.5 var(--sans);color:var(--muted)}
+  .tr .m{font:10px/1 var(--sans);color:var(--muted);text-align:right}
+  .tr .s{font:500 9px/1 var(--sans);text-align:right}
+  .s.ok{color:var(--green)}.s.wait{color:var(--muted)}.s.err{color:var(--red)}
+  .rail{border-left:1px solid var(--line);background:#FBFBFC;padding:22px 20px;display:flex;flex-direction:column;gap:22px;overflow:auto}
+  .rail h3{font:600 9px/1 var(--sans);letter-spacing:.13em;color:var(--muted);margin-bottom:10px}
+  .week{display:grid;grid-template-columns:repeat(7,1fr);gap:5px}
+  .day{border:1px solid var(--line);border-radius:6px;background:#fff;padding:7px 4px;text-align:center;font:9px/1.4 var(--sans);color:var(--muted)}
+  .day b{display:block;font:600 11px/1.6 var(--sans);color:var(--ink)}
+  .day .bars{display:flex;gap:2px;justify-content:center;margin-top:5px;height:22px;align-items:flex-end}
+  .day .bars i{width:3px;background:var(--blue);border-radius:1px}
+  .day.today{border-color:var(--blue);box-shadow:0 0 0 1px var(--blue)}
+  .win{border:1px solid var(--line);border-radius:8px;background:#fff;padding:12px}
+  .win .t{font:600 13px/1 var(--sans)}
+  .win p{font:10px/1.6 var(--sans);color:var(--muted);margin-top:5px}
+  .win .row{display:flex;justify-content:space-between;margin-top:10px;font:9.5px/1 var(--sans);color:var(--muted)}
+  .stat{display:flex;align-items:baseline;gap:6px}
+  .stat b{font:600 28px/1 var(--sans);letter-spacing:-.02em}
+  .stat span{font:10px/1 var(--sans);color:var(--muted)}
+  .kv{display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--line);font:10px/1.5 var(--sans);color:var(--muted)}
+  .kv:last-child{border-bottom:0}
+  .kv b{color:var(--ink);font-weight:500}
+  .clip{border:1px dashed var(--line-2);border-radius:8px;padding:10px;display:flex;gap:8px;align-items:center;font:10px/1.5 var(--sans);color:var(--muted)}
+  .clip b{color:var(--ink);font-weight:500}
+  .foot{height:30px;border-top:1px solid var(--line);background:#fff;display:flex;align-items:center;gap:14px;padding:0 24px;font:9.5px/1 var(--sans);color:var(--muted)}
+  .foot .right{margin-left:auto;display:flex;gap:16px}
+  .drawer{position:fixed;top:0;right:0;width:440px;height:100%;background:#fff;border-left:1px solid var(--line-2);transform:translateX(100%);transition:transform .2s ease;z-index:9;display:none;flex-direction:column}
+  .drawer.open{display:flex;transform:translateX(0)}
+  .drawer header{padding:18px 20px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center}
+  .drawer header b{font:600 15px/1 var(--sans)}
+  .drawer .inner{padding:18px 20px;display:flex;flex-direction:column;gap:14px;overflow:auto;flex:1}
+  .field{display:flex;gap:8px}
+  .field input{flex:1;border:1px solid var(--line-2);border-radius:7px;padding:10px;font:11px/1 var(--sans);outline:none}
+  .field input:focus{border-color:var(--blue)}
+  .fmt{border:1px solid var(--line);border-radius:8px;overflow:hidden}
+  .frow{display:grid;grid-template-columns:1fr 76px 64px;gap:10px;padding:10px 12px;border-bottom:1px solid var(--line);font:10px/1.5 var(--sans);color:var(--muted);cursor:pointer;align-items:center}
+  .frow:last-child{border-bottom:0}
+  .frow:hover{background:#FAFBFC}
+  .frow.on{background:var(--blue-soft);color:var(--ink)}
+  .frow b{font:500 11.5px/1.3 var(--sans);color:var(--ink)}
+  .toggles{display:flex;gap:6px;flex-wrap:wrap}
+  .tg{border:1px solid var(--line-2);border-radius:6px;background:#fff;font:10px/1 var(--sans);padding:7px 9px;color:var(--muted);cursor:pointer}
+  .tg.on{border-color:var(--blue);color:var(--blue);background:var(--blue-soft)}
+  .drawer footer{padding:14px 20px;border-top:1px solid var(--line);display:flex;justify-content:space-between;align-items:center}
+  .drawer footer .note{font:9.5px/1.5 var(--sans);color:var(--muted)}
+</style>
+</head>
+<body>
+<div class="window">
+  <div class="chrome"><div class="dots"><i></i><i></i><i></i></div><span>ytdlp — Atlas</span><div class="right"><span>4.2 MB/s</span><span>1.8 TB free</span><span>0.2.0</span></div></div>
+
+  <div class="app">
+    <aside class="side">
+      <div class="brand"><div class="mark">Y</div><div><b>ytdlp</b><span>Atlas workspace</span></div></div>
+      <nav class="nav">
+        <a class="on" href="#">Queue <span class="n">6</span></a>
+        <a href="#">Scheduled <span class="n">2</span></a>
+        <a href="#">History <span class="n">184</span></a>
+        <a href="#">Failed <span class="n">1</span></a>
+        <div class="lbl">COLLECTIONS</div>
+        <a href="#">Films <span class="n">42</span></a>
+        <a href="#">Music <span class="n">96</span></a>
+        <a href="#">Reference <span class="n">31</span></a>
+        <div class="lbl">SETTINGS</div>
+        <a href="#">Network</a>
+        <a href="#">Output</a>
+      </nav>
+      <div class="storage">
+        <div class="row"><span>D:\Media</span><b>1.8 TB free</b></div>
+        <div class="track"><i></i></div>
+        <div class="row" style="margin-top:6px"><span>2.9 TB used</span><span>62%</span></div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="top">
+        <h1>Queue</h1><span class="count">6</span>
+        <div class="search"><svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="5" cy="5" r="3.5"/><path d="M8 8l3 3"/></svg><input placeholder="Search queue"><span class="kbd">⌘K</span></div>
+        <div class="right">
+          <div class="par"><span>Parallel</span><div class="stp"><button>-</button><span class="v">4</span><button>+</button></div><span style="color:var(--ink);font-weight:500">2 busy</span></div>
+          <button class="btn primary" onclick="document.getElementById('drawer').classList.add('open')">Add download</button>
+        </div>
+      </div>
+
+      <div class="content">
+        <div class="scroll">
+          <div class="sect"><h2>Active</h2><a href="#">Pause all</a></div>
+          <div class="cards">
+            <div class="card">
+              <div class="head"><div class="art a1">J</div><div class="tt"><b>Jilla — Tamil full movie</b><span>1080p AV1 + Opus · merge → mkv</span></div><span class="tag">Downloading</span></div>
+              <div class="bar"><i style="width:42%"></i></div>
+              <div class="nums"><span><b>42%</b> · 1.2 / 2.9 GB</span><span><b>4.2 MB/s</b> · 6m 12s</span></div>
+              <div class="acts"><button class="ic"><svg viewBox="0 0 12 12"><path d="M4 2v8M8 2v8"/></svg></button><button class="ic"><svg viewBox="0 0 12 12"><path d="M2 2l8 8M10 2l-8 8"/></svg></button></div>
+            </div>
+            <div class="card">
+              <div class="head"><div class="art a2">S</div><div class="tt"><b>Sprite Fright — Blender</b><span>2160p VP9 · single file</span></div><span class="tag">Downloading</span></div>
+              <div class="bar g"><i style="width:8%"></i></div>
+              <div class="nums"><span><b>8%</b> · 96 / 1.2 GB</span><span><b>1.1 MB/s</b> · 17m 04s</span></div>
+              <div class="acts"><button class="ic"><svg viewBox="0 0 12 12"><path d="M4 2v8M8 2v8"/></svg></button><button class="ic"><svg viewBox="0 0 12 12"><path d="M2 2l8 8M10 2l-8 8"/></svg></button></div>
+            </div>
+          </div>
+
+          <div class="sect"><h2>Waiting</h2><a href="#">Reorder</a></div>
+          <div class="table">
+            <div class="tr">
+              <div class="tt"><b>KEXP — Live at the Crystal Ballroom</b><span>HLS 1080p · 4 fragment workers</span></div>
+              <div class="m">1.8 GB</div><div class="m">queued 1</div><div class="m">—</div><div class="s wait">Waiting</div>
+            </div>
+            <div class="tr">
+              <div class="tt"><b>Big Buck Bunny</b><span>1080p H.264 · 68% cached</span></div>
+              <div class="m">642 MB</div><div class="m">68%</div><div class="m">paused</div><div class="s wait">Paused</div>
+            </div>
+            <div class="tr">
+              <div class="tt"><b>Spring — Blender Open Movie</b><span>2160p VP9 · queued 2</span></div>
+              <div class="m">820 MB</div><div class="m">queued 2</div><div class="m">—</div><div class="s wait">Waiting</div>
+            </div>
+          </div>
+
+          <div class="sect"><h2>Finished today</h2><a href="#">View history</a></div>
+          <div class="table">
+            <div class="tr">
+              <div class="tt"><b>Lo-fi beats to study to — 3 hour mix</b><span>Opus 143k · saved to Music</span></div>
+              <div class="m">84 MB</div><div class="m">100%</div><div class="m">2m ago</div><div class="s ok">Done</div>
+            </div>
+            <div class="tr">
+              <div class="tt"><b>The New Vimeo Player — staff pick</b><span>DASH · ContentProtection</span></div>
+              <div class="m">—</div><div class="m">0%</div><div class="m">18:39</div><div class="s err">DRM</div>
+            </div>
+          </div>
+        </div>
+
+        <aside class="rail">
+          <section>
+            <h3>THIS WEEK</h3>
+            <div class="week">
+              <div class="day">M<b>08</b><div class="bars"><i style="height:40%"></i><i style="height:70%"></i></div></div>
+              <div class="day">T<b>09</b><div class="bars"><i style="height:60%"></i><i style="height:90%"></i></div></div>
+              <div class="day today">W<b>10</b><div class="bars"><i style="height:80%"></i><i style="height:50%"></i></div></div>
+              <div class="day">T<b>11</b><div class="bars"><i style="height:20%"></i></div></div>
+              <div class="day">F<b>12</b><div class="bars"><i style="height:30%"></i></div></div>
+              <div class="day">S<b>13</b><div class="bars"><i style="height:10%"></i></div></div>
+              <div class="day">S<b>14</b><div class="bars"><i style="height:10%"></i></div></div>
+            </div>
+          </section>
+
+          <section>
+            <h3>SCHEDULE</h3>
+            <div class="win">
+              <div class="t">Night window</div>
+              <p>Starts at 23:00, stops at 07:00. Two jobs wait for the window.</p>
+              <div class="row"><span>Parallel</span><span>4</span></div>
+              <div class="row"><span>Speed cap</span><span>8 MB/s</span></div>
+            </div>
+          </section>
+
+          <section>
+            <h3>TODAY</h3>
+            <div class="stat"><b>24.6</b><span>GB downloaded</span></div>
+            <div style="margin-top:10px">
+              <div class="kv"><span>Titles</span><b>18</b></div>
+              <div class="kv"><span>Resumed</span><b>6</b></div>
+              <div class="kv"><span>Average</span><b>3.8 MB/s</b></div>
+              <div class="kv"><span>Failed</span><b style="color:var(--red)">1</b></div>
+            </div>
+          </section>
+
+          <section>
+            <h3>CLIPBOARD</h3>
+            <div class="clip"><span style="width:6px;height:6px;border-radius:50%;background:var(--green)"></span><span><b>Watching</b><br>youtube.com links are offered automatically</span></div>
+          </section>
+        </aside>
+      </div>
+
+      <div class="foot"><span>2 active · 4.2 MB/s · 1 failed</span><div class="right"><span>Space pause · ⌘V add · ⌘K search</span><span>ytdlp 0.2.0</span></div></div>
+    </main>
+  </div>
+</div>
+
+<aside class="drawer" id="drawer">
+  <header><b>Add download</b><button class="btn" onclick="document.getElementById('drawer').classList.remove('open')">Close</button></header>
+  <div class="inner">
+    <div class="field"><input value="https://www.youtube.com/watch?v=4TqZZrLD6jI" spellcheck="false"><button class="btn primary">Fetch</button></div>
+    <div><div style="font:600 13px/1.35 var(--sans)">Jilla — Tamil full movie</div><div style="font:10px/1.6 var(--sans);color:var(--muted)">Super Good Films · 2:49:24 · 23 formats</div></div>
+    <div class="fmt">
+      <div class="frow"><div><b>2160p AV1</b><br>merge · mkv · HDR</div><span>2.9 GB</span><span>4K</span></div>
+      <div class="frow on"><div><b>1080p H.264</b><br>merge · mp4</div><span>2.8 GB</span><span>1080p</span></div>
+      <div class="frow"><div><b>720p H.264</b><br>merge · mp4</div><span>1.1 GB</span><span>720p</span></div>
+      <div class="frow"><div><b>Audio Opus</b><br>single · webm</div><span>174 MB</span><span>audio</span></div>
+    </div>
+    <div class="toggles"><button class="tg on">Subtitles</button><button class="tg on">Thumbnail</button><button class="tg">Metadata</button><button class="tg">SponsorBlock</button></div>
+  </div>
+  <footer><div class="note">D:\Media\Films · resumes from .part</div><div style="display:flex;gap:8px"><button class="btn">Schedule</button><button class="btn primary">Add to queue</button></div></footer>
+</aside>
+</body>
+</html>
