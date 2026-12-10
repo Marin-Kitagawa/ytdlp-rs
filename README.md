@@ -38,7 +38,7 @@ The mobile app therefore gets identical extraction, selection and download behav
 | `ytdlp-ffi` — JNI surface | builds for arm64-v8a and x86_64 |
 | Android app — Kotlin + Compose | APK builds and packages both ABIs |
 
-Release binaries (Windows, x86_64): `ytdlp.exe` 5.7 MB, `ytdlp-desktop.exe` 28.6 MB.
+Release binaries (Windows, x86_64): `ytdlp.exe` 5.8 MB, `ytdlp-desktop.exe` 28.0 MB.
 
 ## Site coverage
 
