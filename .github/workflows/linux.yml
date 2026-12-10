@@ -1,0 +1,48 @@
+name: Linux
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  engine:
+    name: Engine + CLI (x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Test core and CLI
+        run: cargo test -p ytdlp-core -p ytdlp-cli
+
+      - name: Build release CLI
+        run: cargo build --release -p ytdlp-cli
+
+      - name: Upload CLI
+        uses: actions/upload-artifact@v4
+        with:
+          name: ytdlp-linux-x86_64
+          path: target/release/ytdlp
+          if-no-files-found: error

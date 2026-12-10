@@ -1,0 +1,45 @@
+name: Windows
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Engine + CLI + desktop (x86_64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows
+
+      - name: Test core and CLI
+        run: cargo test -p ytdlp-core -p ytdlp-cli
+
+      - name: Build release CLI and desktop
+        run: cargo build --release -p ytdlp-cli -p ytdlp-desktop
+
+      - name: Upload binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: ytdlp-windows-x86_64
+          path: |
+            target/release/ytdlp.exe
+            target/release/ytdlp-desktop.exe
+          if-no-files-found: error
