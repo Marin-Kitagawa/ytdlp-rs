@@ -1,14 +1,15 @@
 pub mod direct;
 pub mod generic;
 pub mod sites;
+pub mod sites10;
+pub mod sites11;
 pub mod sites2;
 pub mod sites3;
 pub mod sites4;
 pub mod sites5;
 pub mod sites6;
 pub mod sites7;
-pub mod sites10;
-pub mod sites11;
+pub mod sites9;
 pub mod youtube;
 
 use std::sync::{Arc, Mutex};
@@ -23,14 +24,15 @@ use crate::Error;
 pub use direct::DirectExtractor;
 pub use generic::GenericExtractor;
 pub use sites::all as site_extractors;
+pub use sites10::all as site_extractors10;
+pub use sites11::all as site_extractors11;
 pub use sites2::all as site_extractors2;
 pub use sites3::all as site_extractors3;
 pub use sites4::all as site_extractors4;
 pub use sites5::all as site_extractors5;
 pub use sites6::all as site_extractors6;
 pub use sites7::all as site_extractors7;
-pub use sites10::all as site_extractors10;
-pub use sites11::all as site_extractors11;
+pub use sites9::all as site_extractors9;
 pub use youtube::YoutubeExtractor;
 
 pub struct Ctx {
@@ -120,8 +122,10 @@ pub trait Extractor: Send + Sync {
 }
 
 static EXTRACTORS: Lazy<Vec<Box<dyn Extractor>>> = Lazy::new(|| {
-    let mut list: Vec<Box<dyn Extractor>> =
-        vec![Box::new(YoutubeExtractor), Box::new(DirectExtractor)];
+    let mut list: Vec<Box<dyn Extractor>> = vec![Box::new(YoutubeExtractor)];
+    // Dropbox shared links end in a media extension; match them before direct.
+    list.extend(site_extractors9());
+    list.push(Box::new(DirectExtractor));
     // Site-specific extractors beat the generic HTML fallback.
     list.extend(site_extractors());
     list.extend(site_extractors2());
