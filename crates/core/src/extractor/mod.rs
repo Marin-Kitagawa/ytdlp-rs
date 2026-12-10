@@ -5,6 +5,7 @@ pub mod sites10;
 pub mod sites11;
 pub mod sites12;
 pub mod sites17;
+pub mod sites18;
 pub mod sites2;
 pub mod sites3;
 pub mod sites4;
@@ -31,6 +32,7 @@ pub use sites10::all as site_extractors10;
 pub use sites11::all as site_extractors11;
 pub use sites12::all as site_extractors12;
 pub use sites17::all as site_extractors17;
+pub use sites18::all as site_extractors18;
 pub use sites2::all as site_extractors2;
 pub use sites3::all as site_extractors3;
 pub use sites4::all as site_extractors4;
@@ -145,6 +147,7 @@ static EXTRACTORS: Lazy<Vec<Box<dyn Extractor>>> = Lazy::new(|| {
     list.extend(site_extractors11());
     list.extend(site_extractors12());
     list.extend(site_extractors17());
+    list.extend(site_extractors18());
     list.push(Box::new(GenericExtractor));
     list
 });
