@@ -248,6 +248,8 @@ The desktop app is a queue manager, drawn as a dark instrument panel with one si
 
 Queue history is stored in SQLite at `%APPDATA%\ytdlp-rs\history.db` (`$XDG_STATE_HOME` or `~/.local/state` elsewhere). A job that was queued or running when the app closed returns as a **stopped** row with its saved percentage and byte count; **retry** resumes from the `.part` file. Completed and failed jobs are restored too, and clear-done/remove update the database immediately. A corrupt payload is skipped rather than discarding the whole history.
 
+The load sheet occludes the console: clicks on the backdrop cannot reach the queue behind it, and stop/retry/remove/clear-finished are disabled while it is open. The sheet's own controls still work.
+
 ### Android
 
 Kotlin + Compose (Material 3), edge-to-edge, 48 dp touch targets, `ACTION_SEND` for links shared from a browser.
@@ -323,7 +325,7 @@ Four workflows, one per platform, run on every push and pull request:
 
 On a tag such as `v0.3.0`, each workflow's release job downloads its packaged artifact and publishes it to the matching GitHub Release. A shared `concurrency` group serializes the four uploads, so they add assets to one release instead of racing to create it.
 
-Current release: [v0.3.2](https://github.com/Marin-Kitagawa/ytdlp-rs/releases/tag/v0.3.2) — 138 extractors, 655 tests, four platform assets.
+Current release: [v0.3.3](https://github.com/Marin-Kitagawa/ytdlp-rs/releases/tag/v0.3.3) — 138 extractors, 655 tests, four platform assets.
 
 To cut a release:
 
@@ -340,6 +342,7 @@ The Android asset is debug-signed on purpose: the repository does not ship a sig
 - `cargo test --workspace` - **655 tests** (651 core, 1 desktop, 3 CLI), no warnings, `cargo fmt --check` clean.
 - Third extractor wave: 8 parallel batches, **58 new ports**, 57 live probes; 27 upstream targets skipped for Cloudflare, retired services, signing or JS rather than faked.
 - Persistence: a 6 MiB download killed at 832 KiB restored as a stopped row at 14%, with retry/remove, from `%APPDATA%\ytdlp-rs\history.db`.
+- Modal isolation: the same click removed a row with the sheet closed, left it intact with the sheet open, and the sheet's ENQUEUE still fired.
 - CLI on live pages: extraction, format listing, selector fallback, and a 788,493-byte download.
 - Resume, against the same YouTube itag `394` (70.0 MiB):
   - interrupted at ~24 MiB, rerun resumed at **34.1% / 23.9 MiB** and finished at 73,403,376 bytes;

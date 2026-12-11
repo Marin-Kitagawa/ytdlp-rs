@@ -651,6 +651,9 @@ impl App {
     }
 
     fn clear_finished(&mut self, cx: &mut Context<Self>) {
+        if self.modal_open {
+            return;
+        }
         self.queue.clear_finished();
         let live: HashSet<u64> = self
             .queue
@@ -666,6 +669,9 @@ impl App {
     }
 
     fn stop_job(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.modal_open {
+            return;
+        }
         self.queue.cancel(id);
         self.persist();
         self.start_ticker(cx);
@@ -673,6 +679,9 @@ impl App {
     }
 
     fn retry_job(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.modal_open {
+            return;
+        }
         if self.queue.retry(id) {
             self.seen.insert(id, "queued".to_string());
             self.push_event(EventKind::Info, format!("job {id:02} retried"));
@@ -683,6 +692,9 @@ impl App {
     }
 
     fn remove_job(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.modal_open {
+            return;
+        }
         if self.queue.remove(id) {
             self.samples.remove(&id);
             self.speeds.remove(&id);
@@ -1387,8 +1399,9 @@ impl App {
                         ("reveal", id),
                         "↗",
                         cx.listener(move |this, _, _, _cx| {
-                            reveal(&path);
-                            let _ = this;
+                            if !this.modal_open {
+                                reveal(&path);
+                            }
                         }),
                     ))
                     .child(self.icon_button(
@@ -1804,6 +1817,8 @@ impl App {
             .unwrap_or_else(|| ("No media loaded".to_string(), String::new()));
 
         div()
+            .id("modal-backdrop")
+            .occlude()
             .absolute()
             .top_0()
             .left_0()
