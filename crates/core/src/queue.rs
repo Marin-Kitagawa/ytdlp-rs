@@ -48,6 +48,9 @@ impl JobState {
 pub struct JobSnapshot {
     pub id: u64,
     pub title: String,
+    /// The page the job was started from, kept so a console row can copy it
+    /// and start a fresh download without the browser tab.
+    pub source: String,
     pub format_id: String,
     pub state: JobState,
     pub done: u64,
@@ -80,6 +83,30 @@ pub struct SavedJob {
     pub template: String,
 }
 
+impl SavedJob {
+    /// The page the download started from (a watch URL, not a format URL).
+    pub fn source_url(&self) -> &str {
+        &self.info.webpage_url
+    }
+
+    /// A selector that reproduces this job. When the saved choice was a
+    /// video-only stream, best audio is appended so a redownload keeps sound.
+    pub fn redownload_selector(&self) -> String {
+        if self.selection.audio.is_none() {
+            if let Some(video) = self.selection.video.as_ref() {
+                if video.is_video_only() {
+                    return format!("{}+ba", video.format_id);
+                }
+            }
+        }
+        if self.selection.format_id.trim().is_empty() {
+            self.format_id.clone()
+        } else {
+            self.selection.format_id.clone()
+        }
+    }
+}
+
 struct Job {
     snapshot: JobSnapshot,
     info: Info,
@@ -88,6 +115,23 @@ struct Job {
     template: String,
     options: DownloadOptions,
     cancel: Arc<AtomicBool>,
+}
+
+impl Job {
+    fn record(&self) -> SavedJob {
+        SavedJob {
+            id: self.snapshot.id,
+            title: self.snapshot.title.clone(),
+            format_id: self.snapshot.format_id.clone(),
+            state: self.snapshot.state.clone(),
+            done: self.snapshot.done,
+            total: self.snapshot.total,
+            info: self.info.clone(),
+            selection: self.selection.clone(),
+            out_dir: self.out_dir.clone(),
+            template: self.template.clone(),
+        }
+    }
 }
 
 struct Shared {
@@ -149,6 +193,7 @@ impl DownloadQueue {
         let snapshot = JobSnapshot {
             id,
             title: info.title.clone(),
+            source: info.webpage_url.clone(),
             format_id: selection.format_id.clone(),
             state: JobState::Queued,
             done: 0,
@@ -237,25 +282,20 @@ impl DownloadQueue {
         self.shared
             .0
             .lock()
-            .map(|guard| {
-                guard
-                    .jobs
-                    .iter()
-                    .map(|job| SavedJob {
-                        id: job.snapshot.id,
-                        title: job.snapshot.title.clone(),
-                        format_id: job.snapshot.format_id.clone(),
-                        state: job.snapshot.state.clone(),
-                        done: job.snapshot.done,
-                        total: job.snapshot.total,
-                        info: job.info.clone(),
-                        selection: job.selection.clone(),
-                        out_dir: job.out_dir.clone(),
-                        template: job.template.clone(),
-                    })
-                    .collect()
-            })
+            .map(|guard| guard.jobs.iter().map(Job::record).collect())
             .unwrap_or_default()
+    }
+
+    /// One job as a persistable record, used by the console's copy-link and
+    /// redownload actions.
+    pub fn saved_job(&self, id: u64) -> Option<SavedJob> {
+        self.shared.0.lock().ok().and_then(|guard| {
+            guard
+                .jobs
+                .iter()
+                .find(|job| job.snapshot.id == id)
+                .map(Job::record)
+        })
     }
 
     /// Restore a saved job without starting it. A job that was queued or
@@ -275,6 +315,7 @@ impl DownloadQueue {
                 snapshot: JobSnapshot {
                     id: saved.id,
                     title: saved.title,
+                    source: saved.info.webpage_url.clone(),
                     format_id: saved.format_id,
                     state,
                     done: saved.done,
@@ -502,6 +543,88 @@ mod tests {
             format_id: "0".into(),
             ..Default::default()
         }
+    }
+
+    fn saved_with(selection: Selection) -> SavedJob {
+        let (mut info, _) = job_info("v", "https://example.test/v".into());
+        info.webpage_url = "https://www.youtube.com/watch?v=abc".into();
+        let format_id = selection.format_id.clone();
+        SavedJob {
+            id: 1,
+            title: info.title.clone(),
+            format_id,
+            state: JobState::Done(PathBuf::from("out.mp4")),
+            done: 10,
+            total: Some(10),
+            info,
+            selection,
+            out_dir: PathBuf::from("."),
+            template: String::new(),
+        }
+    }
+
+    fn video(id: &str, acodec: Option<&str>) -> Format {
+        Format {
+            format_id: id.into(),
+            vcodec: Some("avc1.4D401F".into()),
+            acodec: acodec.map(str::to_string),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn redownload_selector_adds_audio_to_video_only_history() {
+        let selection = selection_for(video("137", Some("none")));
+        let saved = saved_with(selection);
+        assert_eq!(saved.source_url(), "https://www.youtube.com/watch?v=abc");
+        assert_eq!(saved.redownload_selector(), "137+ba");
+    }
+
+    #[test]
+    fn redownload_selector_keeps_merged_audio_and_muxed_choices() {
+        let mut merged = selection_for(video("137", Some("none")));
+        merged.audio = Some(Format {
+            format_id: "140".into(),
+            vcodec: Some("none".into()),
+            acodec: Some("mp4a.40.2".into()),
+            ..Default::default()
+        });
+        merged.format_id = "137+140".into();
+        assert_eq!(saved_with(merged).redownload_selector(), "137+140");
+
+        let muxed = selection_for(video("135", Some("mp4a.40.2")));
+        let mut muxed = muxed;
+        muxed.format_id = "135".into();
+        assert_eq!(saved_with(muxed).redownload_selector(), "135");
+
+        let mut audio_only = Selection::default();
+        audio_only.audio = Some(Format {
+            format_id: "251".into(),
+            vcodec: Some("none".into()),
+            acodec: Some("opus".into()),
+            ..Default::default()
+        });
+        audio_only.format_id = "251".into();
+        assert_eq!(saved_with(audio_only).redownload_selector(), "251");
+    }
+
+    #[test]
+    fn redownload_selector_leaves_unknown_codecs_alone() {
+        // `acodec: None` means unknown, not "no audio"; do not risk changing
+        // a muxed format into an invalid merge.
+        let mut selection = selection_for(video("137", None));
+        selection.format_id = "137".into();
+        assert_eq!(saved_with(selection).redownload_selector(), "137");
+    }
+
+    #[test]
+    fn saved_job_round_trips_source_and_selector() {
+        let queue = DownloadQueue::new(1);
+        queue.restore(saved_with(selection_for(video("137", Some("none")))));
+        let record = queue.saved_job(1).expect("restored job");
+        assert_eq!(record.source_url(), "https://www.youtube.com/watch?v=abc");
+        assert_eq!(record.redownload_selector(), "137+ba");
+        assert!(queue.saved_job(99).is_none());
     }
 
     #[test]

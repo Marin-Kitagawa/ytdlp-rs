@@ -456,6 +456,19 @@ impl App {
     }
 
     fn open_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_modal_with(None, None, window, cx);
+    }
+
+    /// Open the load sheet, optionally preloaded with a source page and a
+    /// selector. The console uses this for redownload so the browser tab is
+    /// no longer needed.
+    fn open_modal_with(
+        &mut self,
+        source: Option<String>,
+        selector: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.modal_open = true;
         self.info = None;
         self.formats.clear();
@@ -463,12 +476,26 @@ impl App {
         self.selection = None;
         self.error = None;
         self.busy = false;
-        self.url = cx
-            .new(|cx| InputState::new(window, cx).placeholder("Paste a video, audio, or page URL"));
+        let prefill = source.clone();
+        self.url = cx.new(|cx| {
+            let input =
+                InputState::new(window, cx).placeholder("Paste a video, audio, or page URL");
+            match prefill {
+                Some(url) => input.default_value(url),
+                None => input,
+            }
+        });
+        if let Some(selector) = selector {
+            self.selector
+                .update(cx, |state, cx| state.set_value(selector, window, cx));
+        }
         let sub = cx.subscribe_in(&self.url, window, on_url_event);
         self._subs.push(sub);
         let handle = self.url.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
+        if source.is_some() {
+            self.fetch(window, cx);
+        }
         cx.notify();
     }
 
@@ -753,6 +780,35 @@ impl App {
             self.persist();
         }
         cx.notify();
+    }
+
+    /// Copy the page a job was loaded from. The history row keeps this even
+    /// after the browser tab and the finished file are gone.
+    fn copy_link(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.modal_open {
+            return;
+        }
+        let Some(job) = self.queue.saved_job(id) else {
+            return;
+        };
+        let url = job.source_url().to_string();
+        cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
+        self.push_event(EventKind::Info, format!("source link copied · {url}"));
+        cx.notify();
+    }
+
+    /// Re-open the load sheet with the saved source URL and format. The user
+    /// can enqueue the same choice, or fetch again and pick another format.
+    fn redownload_job(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.modal_open {
+            return;
+        }
+        let Some(job) = self.queue.saved_job(id) else {
+            return;
+        };
+        let url = job.source_url().to_string();
+        let selector = job.redownload_selector();
+        self.open_modal_with(Some(url), Some(selector), window, cx);
     }
 
     fn set_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
@@ -1422,14 +1478,20 @@ impl App {
         }
 
         let id = job.id;
-        let mut actions = div().w(px(54.)).flex().justify_end().gap(px(5.));
+        let mut actions = div().w(px(106.)).flex().justify_end().gap(px(5.));
         match &job.state {
             JobState::Queued | JobState::Running => {
-                actions = actions.child(self.icon_button(
-                    ("stop", id),
-                    "■",
-                    cx.listener(move |this, _, _, cx| this.stop_job(id, cx)),
-                ));
+                actions = actions
+                    .child(self.icon_button(
+                        ("stop", id),
+                        "■",
+                        cx.listener(move |this, _, _, cx| this.stop_job(id, cx)),
+                    ))
+                    .child(self.icon_button(
+                        ("copy", id),
+                        "⧉",
+                        cx.listener(move |this, _, _, cx| this.copy_link(id, cx)),
+                    ));
             }
             JobState::Failed(_) | JobState::Canceled => {
                 actions = actions
@@ -1437,6 +1499,16 @@ impl App {
                         ("retry", id),
                         "▶",
                         cx.listener(move |this, _, _, cx| this.retry_job(id, cx)),
+                    ))
+                    .child(self.icon_button(
+                        ("copy", id),
+                        "⧉",
+                        cx.listener(move |this, _, _, cx| this.copy_link(id, cx)),
+                    ))
+                    .child(self.icon_button(
+                        ("again", id),
+                        "↺",
+                        cx.listener(move |this, _, window, cx| this.redownload_job(id, window, cx)),
                     ))
                     .child(self.icon_button(
                         ("remove", id),
@@ -1455,6 +1527,16 @@ impl App {
                                 reveal(&path);
                             }
                         }),
+                    ))
+                    .child(self.icon_button(
+                        ("copy", id),
+                        "⧉",
+                        cx.listener(move |this, _, _, cx| this.copy_link(id, cx)),
+                    ))
+                    .child(self.icon_button(
+                        ("again", id),
+                        "↺",
+                        cx.listener(move |this, _, window, cx| this.redownload_job(id, window, cx)),
                     ))
                     .child(self.icon_button(
                         ("remove", id),
@@ -1507,7 +1589,19 @@ impl App {
                             .overflow_hidden()
                             .text_ellipsis()
                             .child(format!("{} · {}", job.format_id, detail)),
-                    ),
+                    )
+                    .when(!job.state.is_active(), |this| {
+                        this.child(
+                            div()
+                                .font_family(MONO)
+                                .text_size(px(9.))
+                                .text_color(rgb(PH_DIM))
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .child(job.source.clone()),
+                        )
+                    }),
             )
             .child(meter)
             .child(

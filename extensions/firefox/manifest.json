@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "ytdlp-rs Transfer Console",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "Send the current page to the ytdlp-rs desktop queue with a chosen quality.",
   "browser_specific_settings": {
     "gecko": {

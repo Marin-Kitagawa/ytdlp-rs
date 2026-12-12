@@ -247,13 +247,18 @@ The desktop app is a queue manager, drawn as a dark instrument panel with one si
 - physical slots for the current parallel limit, plus a limit stepper (1–8);
 - disk free, connection facts and an event log built from real state transitions;
 - filters for all, active, done and errors;
-- per-row **stop**, **retry**, **remove** and **reveal in Explorer**.
+- per-row **stop**, **retry**, **remove** and **reveal in Explorer**;
+- per-row **copy source link** and **redownload**, so a job can be repeated after the browser tab is gone.
 
 `ytdlp-desktop <url>...` queues URLs with the default selector. Every control is keyboard reachable and exposed through AccessKit. Release builds use the Windows GUI subsystem, so double-clicking the executable does not open a console or Windows Terminal; debug builds keep the console for logs. The implemented direction is 02 of the six explored in [docs/mockups](docs/mockups/index.html).
 
 Queue history is stored in SQLite at `%APPDATA%\ytdlp-rs\history.db` (`$XDG_STATE_HOME` or `~/.local/state` elsewhere). A job that was queued or running when the app closed returns as a **stopped** row with its saved percentage and byte count; **retry** resumes from the `.part` file. Completed and failed jobs are restored too, and clear-done/remove update the database immediately. A corrupt payload is skipped rather than discarding the whole history.
 
-The load sheet occludes the console: clicks on the backdrop cannot reach the queue behind it, and stop/retry/remove/clear-finished are disabled while it is open. The sheet's own controls still work.
+Each row also keeps the page it was loaded from. **Copy source link** puts that URL on the clipboard, and **redownload** reopens the load sheet with the URL and the saved selector already filled in. Fetching again lets you keep the same format or pick a different one; nothing in the existing history is rewritten or deleted. If the saved choice was a video-only stream, the sheet starts at `<id>+ba` so a redownload that previously came out silent now includes audio. This needed no schema migration: the stored job payload already carried the page URL, so old rows gain both buttons on launch. A redownload is a new job, so the original row and its file stay in place.
+
+<img src="docs/images/console-redownload.png" alt="Redownload from history: the load sheet is prefilled with the original watch URL, formats are refetched, and the selector shows 133+ba with a 133 + 140 merge summary." width="680">
+
+The load sheet occludes the console: clicks on the backdrop cannot reach the queue behind it, and stop/retry/remove/copy/redownload/clear-finished are disabled while it is open. The sheet's own controls still work.
 
 ### Browser extension
 
@@ -324,7 +329,7 @@ scripts/     build-android.ps1, build-extensions.ps1
 
 ```powershell
 cargo build --release          # target\release\ytdlp.exe + ytdlp-desktop.exe
-cargo test --workspace         # 657 tests (651 core, 3 desktop, 3 CLI)
+cargo test --workspace         # 661 tests (655 core, 3 desktop, 3 CLI)
 pwsh -File scripts/build-extensions.ps1
 ```
 
@@ -354,25 +359,26 @@ Five workflows run on every push and pull request:
 | `android.yml` | Rust `.so` for two ABIs, debug APK | `ytdlp-v*-android-debug.apk` |
 | `extensions.yml` | validates manifests, checks shared files, zips both add-ons | `ytdlp-v*-chromium-extension.zip`, `ytdlp-v*-firefox-extension.zip` |
 
-On a tag such as `v0.4.1`, each workflow's release job downloads its packaged artifact and publishes it to the matching GitHub Release. A shared `concurrency` group serializes the uploads, so they add assets to one release instead of racing to create it.
+On a tag such as `v0.4.2`, each workflow's release job downloads its packaged artifact and publishes it to the matching GitHub Release. A shared `concurrency` group serializes the uploads, so they add assets to one release instead of racing to create it.
 
-Current release: [v0.4.1](https://github.com/Marin-Kitagawa/ytdlp-rs/releases/tag/v0.4.1) — 138 extractors, 657 tests, six release assets.
+Current release: [v0.4.2](https://github.com/Marin-Kitagawa/ytdlp-rs/releases/tag/v0.4.2) — 138 extractors, 661 tests, six release assets.
 
 To cut a release:
 
 ```powershell
-git tag v0.4.1
-git push origin v0.4.1
-gh release view v0.4.1
+git tag v0.4.2
+git push origin v0.4.2
+gh release view v0.4.2
 ```
 
 The Android asset is debug-signed on purpose: the repository does not ship a signing key, and an unsigned release APK would not install.
 
 ## Verification
 
-- `cargo test --workspace` - **657 tests** (651 core, 3 desktop, 3 CLI), no warnings, `cargo fmt --check` clean.
+- `cargo test --workspace` - **661 tests** (655 core, 3 desktop, 3 CLI), no warnings, `cargo fmt --check` clean.
 - Third extractor wave: 8 parallel batches, **58 new ports**, 57 live probes; 27 upstream targets skipped for Cloudflare, retired services, signing or JS rather than faked.
 - Persistence: a 6 MiB download killed at 832 KiB restored as a stopped row at 14%, with retry/remove, from `%APPDATA%\ytdlp-rs\history.db`.
+- History source/redownload: a silent 133-only job was restored after a restart, **copy source link** put the original watch URL on the clipboard, and **redownload** opened the sheet prefilled with `133+ba`; enqueue produced 744,412 bytes with ffprobe reporting `h264` + `aac`. The original database was not migrated or cleared.
 - Modal isolation: the same click removed a row with the sheet closed, left it intact with the sheet open, and the sheet's ENQUEUE still fired.
 - Browser relay: `/health`, `/probe` and `/enqueue` over HTTP; a `chrome-extension://` preflight returned 204, a web origin returned 403, and the enqueued job appeared live in the console at 25%.
 - CLI on live pages: extraction, format listing, selector fallback, and a 788,493-byte download.
