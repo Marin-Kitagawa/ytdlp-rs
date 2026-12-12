@@ -1,0 +1,85 @@
+name: Extensions
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: extensions-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'dev' }}
+
+jobs:
+  package:
+    name: Validate and package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate manifests
+        run: |
+          python3 - <<'PY'
+          import json
+          for path in ("extensions/chromium/manifest.json", "extensions/firefox/manifest.json"):
+              with open(path, encoding="utf-8") as handle:
+                  data = json.load(handle)
+              assert data["manifest_version"] == 3, path
+              assert data["action"]["default_popup"] == "popup.html", path
+          print("manifests ok")
+          PY
+
+      - name: Check shared files are in sync
+        run: |
+          for name in popup.html popup.css popup.js; do
+            cmp "extensions/src/$name" "extensions/chromium/$name"
+            cmp "extensions/src/$name" "extensions/firefox/$name"
+          done
+          for size in 16 32 48 128; do
+            cmp "extensions/src/icons/icon-$size.png" "extensions/chromium/icons/icon-$size.png"
+            cmp "extensions/src/icons/icon-$size.png" "extensions/firefox/icons/icon-$size.png"
+          done
+
+      - name: Package
+        run: |
+          mkdir -p dist
+          (cd extensions/chromium && zip -qr "../../dist/ytdlp-${VERSION}-chromium-extension.zip" .)
+          (cd extensions/firefox && zip -qr "../../dist/ytdlp-${VERSION}-firefox-extension.zip" .)
+          ls -l dist
+
+      - name: Upload CI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ytdlp-browser-extensions
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: Publish extension assets
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: release-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ytdlp-browser-extensions
+          path: dist
+
+      - name: Publish to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          fail_on_unmatched_files: true
+          generate_release_notes: true

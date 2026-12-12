@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Transfer Console</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <main class="console" id="console">
+    <header class="chrome">
+      <div class="mark" aria-hidden="true">Y</div>
+      <div class="name">
+        <b>TRANSFER CONSOLE</b>
+        <span>BROWSER RELAY</span>
+      </div>
+      <div class="status" id="status" aria-live="polite">
+        <i aria-hidden="true"></i><span id="status-text">CONNECTING</span>
+      </div>
+    </header>
+
+    <section class="state" id="loading" aria-live="polite">
+      <div class="spinner" aria-hidden="true"></div>
+      <h2>Reading this page</h2>
+      <p id="loading-url">Asking the Transfer Console for formats…</p>
+    </section>
+
+    <section class="state" id="offline" hidden>
+      <div class="signal" aria-hidden="true">×</div>
+      <h2>Console offline</h2>
+      <p>The desktop app is not answering on <span class="mono">127.0.0.1:8765</span>. Start it, then retry.</p>
+      <div class="code">ytdlp-desktop.exe</div>
+      <div class="actions"><button type="button" class="secondary" id="retry">RETRY</button></div>
+    </section>
+
+    <section class="state" id="error" hidden>
+      <div class="signal error" aria-hidden="true">!</div>
+      <h2>Could not read this page</h2>
+      <p id="error-text"></p>
+      <div class="actions"><button type="button" class="secondary" id="error-retry">TRY AGAIN</button></div>
+    </section>
+
+    <section class="ready" id="ready" hidden>
+      <div class="body">
+        <div class="page">
+          <div class="thumb" id="thumb" hidden><img id="thumb-img" alt=""></div>
+          <div class="meta">
+            <div class="eyebrow">CURRENT PAGE</div>
+            <h1 id="title">—</h1>
+            <div class="sub" id="sub">—</div>
+          </div>
+        </div>
+
+        <div class="group">
+          <div class="label">QUALITY</div>
+          <div class="chips" role="group" aria-label="Quality preset">
+            <button type="button" class="chip on" data-preset="best">BEST</button>
+            <button type="button" class="chip" data-preset="1080">1080</button>
+            <button type="button" class="chip" data-preset="720">720</button>
+            <button type="button" class="chip" data-preset="audio">AUDIO</button>
+            <button type="button" class="chip" data-preset="custom">CUSTOM</button>
+          </div>
+        </div>
+
+        <div class="group grow">
+          <div class="label">FORMATS <span id="format-count" class="count"></span></div>
+          <div class="matrix" id="matrix" role="radiogroup" aria-label="Formats"></div>
+        </div>
+
+        <div class="group">
+          <label class="label" for="selector">SELECTOR</label>
+          <input id="selector" class="selector" type="text" spellcheck="false" autocomplete="off" value="bv*+ba/b" aria-describedby="selector-hint">
+          <div class="hint" id="selector-hint">Pin a row or type yt-dlp -f syntax.</div>
+        </div>
+      </div>
+
+      <footer class="foot">
+        <div class="dest" id="dest">Downloads · resume ON</div>
+        <button type="button" class="download" id="download" disabled>DOWNLOAD</button>
+      </footer>
+    </section>
+
+    <section class="sent" id="sent" hidden>
+      <div class="eyebrow">SENT TO CONSOLE</div>
+      <div class="big" id="job-id">01</div>
+      <div class="cap">JOB NUMBER</div>
+      <h2 id="sent-title">—</h2>
+      <p id="sent-summary">—</p>
+      <div class="actions">
+        <button type="button" class="secondary" id="again">SEND ANOTHER</button>
+        <button type="button" class="primary" id="close">CLOSE</button>
+      </div>
+    </section>
+
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  </main>
+  <script src="popup.js"></script>
+</body>
+</html>

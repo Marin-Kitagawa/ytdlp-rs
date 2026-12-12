@@ -12,7 +12,9 @@ implemented in GPUI Kit.
 A transfer console, not a media library. The window reads like equipment: a session strip,
 a status bar with LEDs, three fixed columns, and a command footer. Green is the only live
 signal; amber marks a held or stopped job; red marks a failure. No gradients, no glow, no
-rounded cards — every surface is a 1px rule on near-black.
+rounded cards - every surface is a 1px rule on near-black.
+
+The browser relay reuses these tokens at a 420px popup; it does not introduce a second visual language.
 
 ## Tokens
 

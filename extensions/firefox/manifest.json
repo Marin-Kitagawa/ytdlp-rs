@@ -1,0 +1,33 @@
+{
+  "manifest_version": 3,
+  "name": "ytdlp-rs Transfer Console",
+  "version": "0.4.0",
+  "description": "Send the current page to the ytdlp-rs desktop queue with a chosen quality.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "ytdlp-rs@marin-kitagawa.github.io",
+      "strict_min_version": "115.0"
+    }
+  },
+  "permissions": ["activeTab"],
+  "host_permissions": ["http://127.0.0.1:8765/*"],
+  "action": {
+    "default_title": "Send to Transfer Console",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'; img-src 'self' https: data:"
+  }
+}

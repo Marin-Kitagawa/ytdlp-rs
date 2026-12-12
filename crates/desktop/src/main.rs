@@ -7,10 +7,12 @@
 //! resumes from its `.part` file, can be stopped, retried or removed, and the
 //! console shows live per-job rate, aggregate throughput and an event log.
 
+mod bridge;
 mod history;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -92,6 +94,9 @@ struct App {
     history: VecDeque<f64>,
     store: Option<history::HistoryDb>,
     last_persist: Instant,
+    bridge_port: Option<u16>,
+    bridge_wake: Arc<AtomicU64>,
+    bridge_seen: u64,
     events: VecDeque<EventLine>,
     _subs: Vec<Subscription>,
 }
@@ -266,6 +271,15 @@ impl App {
             .filter(|value| !value.is_empty());
 
         let queue = Arc::new(DownloadQueue::new(2));
+        let output_dir = downloads_dir();
+        let (bridge_port, bridge_wake, bridge_error) = match bridge::start(
+            Arc::clone(&queue),
+            output_dir.clone(),
+            DEFAULT_TEMPLATE.to_string(),
+        ) {
+            Ok(handle) => (Some(handle.port), handle.wake, None),
+            Err(err) => (None, Arc::new(AtomicU64::new(0)), Some(err)),
+        };
         let mut store = None;
         let mut restored = 0usize;
         let history_path = history::history_db_path();
@@ -305,7 +319,7 @@ impl App {
             idle_ticks: 0,
             filter: Filter::All,
             queue,
-            output_dir: downloads_dir(),
+            output_dir,
             started: Instant::now(),
             samples: HashMap::new(),
             speeds: HashMap::new(),
@@ -313,6 +327,9 @@ impl App {
             history: VecDeque::new(),
             store,
             last_persist: Instant::now(),
+            bridge_port,
+            bridge_wake,
+            bridge_seen: 0,
             events: VecDeque::new(),
             _subs: subs,
         };
@@ -328,6 +345,15 @@ impl App {
                 format!("restored {restored} job(s) from history"),
             );
         }
+        if let Some(port) = app.bridge_port {
+            app.push_event(
+                EventKind::Good,
+                format!("browser bridge on 127.0.0.1:{port}"),
+            );
+        } else if let Some(err) = bridge_error {
+            app.push_event(EventKind::Error, format!("bridge unavailable: {err}"));
+        }
+        app.start_bridge_poll(cx);
 
         if let Some(value) = initial_url {
             app.modal_open = true;
@@ -643,6 +669,31 @@ impl App {
         .detach();
     }
 
+    /// Wake the console when the browser bridge enqueues a job. The bridge
+    /// bumps a counter; this poll starts the normal 250 ms ticker only when
+    /// something changed.
+    fn start_bridge_poll(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(750))
+                .await;
+            let Some(this) = this.upgrade() else { break };
+            let keep_going = this.update(cx, |this, cx| {
+                let wake = this.bridge_wake.load(Ordering::Relaxed);
+                if wake != this.bridge_seen {
+                    this.bridge_seen = wake;
+                    this.start_ticker(cx);
+                    cx.notify();
+                }
+                true
+            });
+            if !keep_going {
+                break;
+            }
+        })
+        .detach();
+    }
+
     fn adjust_parallel(&mut self, delta: i64, cx: &mut Context<Self>) {
         let current = self.queue.max_parallel() as i64;
         let next = (current + delta).clamp(1, 8) as usize;
@@ -836,6 +887,7 @@ impl App {
                     .gap(px(14.))
                     .child(self.led("NET", true, PH))
                     .child(self.led("DISK", disk_space(&self.output_dir).is_some(), PH))
+                    .child(self.led("BRIDGE", self.bridge_port.is_some(), PH))
                     .child(self.led(
                         &format!("{failed} ERR"),
                         failed > 0,
@@ -1602,7 +1654,16 @@ impl App {
                     .child(self.sys_row("Fragments", "1"))
                     .child(self.sys_row("Retries", "10"))
                     .child(self.sys_row("Resume", "ON"))
-                    .child(self.sys_row("Proxy", "none")),
+                    .child(self.sys_row("Proxy", "none"))
+                    .child(
+                        self.sys_row(
+                            "Bridge",
+                            &self
+                                .bridge_port
+                                .map(|port| format!(":{port}"))
+                                .unwrap_or_else(|| "off".to_string()),
+                        ),
+                    ),
             )
             .child(div().h(px(1.)).bg(rgb(LINE)))
             .child(

@@ -1,0 +1,106 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 960 600" width="960" height="600" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="extension-flow-title extension-flow-desc" font-family="'Segoe UI', system-ui, -apple-system, sans-serif" id="extension-flow-root">
+        <title id="extension-flow-title">From browser page to the desktop queue</title>
+        <desc id="extension-flow-desc">The browser extension reads the active tab, asks a loopback bridge for formats, and enqueues the chosen quality into the same job queue the desktop console displays.</desc>
+        <defs>
+      <style>#extension-flow-root { --paper: #080B09; --panel: #0F1411;
+      --ink: #E7F2E6; --muted: #7C8F81; --soft: #9CAFA0;
+      --rule: #243028; --rule-2: #33443A;
+      --accent: #B7F171; --accent-dim: #5E7A4F;
+      --font-sans: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      --font-serif: Georgia, 'Times New Roman', serif;
+      --font-mono: ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', monospace; }
+      #extension-flow-root { font-family: var(--font-sans); color: var(--ink); }
+      #extension-flow-root .diagram-container { width: 100%; overflow-x: auto; }
+      #extension-flow-root .caption { color: var(--muted); font-size: 0.82rem; margin-top: 0.9rem; }
+      #extension-flow-root .diagram-container { overflow-x: visible; }</style>
+          <marker id="extension-flow-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#7C8F81"/></marker>
+          <marker id="extension-flow-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#B7F171"/></marker>
+          <marker id="extension-flow-arrow-retry" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#9CAFA0"/></marker>
+        </defs>
+
+        <rect width="960" height="600" fill="#080B09"/>
+
+        <text x="40" y="36" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="8" letter-spacing="2" fill="#7C8F81">BROWSER RELAY · YTDLP-RS</text>
+        <text x="40" y="70" font-family="Georgia, 'Times New Roman', serif" font-size="28" fill="#E7F2E6">From page to queue</text>
+        <text x="40" y="92" font-size="11" fill="#9CAFA0">The extension is a thin client over the console's loopback bridge.</text>
+
+        <!-- desktop boundary -->
+        <rect x="468" y="120" width="452" height="304" rx="8" fill="#e7f2e6" stroke="#33443A" stroke-width="0.8" stroke-dasharray="4 3" fill-opacity="0.02"/>
+        <rect x="484" y="128" width="148" height="12" rx="2" fill="#080B09"/>
+        <text x="558" y="137" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="8" letter-spacing="1.4" fill="#9CAFA0">DESKTOP · 127.0.0.1</text>
+
+        <!-- connectors first -->
+        <path d="M192 192 H252" fill="none" stroke="#7C8F81" stroke-width="1.2" marker-end="url(#extension-flow-arrow)"/>
+        <path d="M412 192 H500" fill="none" stroke="#B7F171" stroke-width="1.6" marker-end="url(#extension-flow-arrow-accent)"/>
+        <path d="M652 192 H688" fill="none" stroke="#7C8F81" stroke-width="1.2" marker-end="url(#extension-flow-arrow)"/>
+        <path d="M750 224 V272 a 8,8 0 0,1 0,16 V300" fill="none" stroke="#9CAFA0" stroke-width="1" stroke-dasharray="4 3" marker-end="url(#extension-flow-arrow-retry)"/>
+        <path d="M812 224 V272 Q812 280 804 280 H608 Q600 280 600 288 V300" fill="none" stroke="#7C8F81" stroke-width="1.2" marker-end="url(#extension-flow-arrow)"/>
+
+        <!-- browser page -->
+        <rect x="40" y="160" width="152" height="64" rx="6" fill="#e7f2e6" stroke="#9CAFA0" fill-opacity="0.05"/>
+        <text x="58" y="186" font-size="12" font-weight="600" fill="#E7F2E6">Browser page</text>
+        <text x="58" y="204" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9" fill="#7C8F81">active tab · http(s)</text>
+
+        <!-- extension popup -->
+        <rect x="252" y="160" width="160" height="64" rx="6" fill="#0F1411" stroke="#33443A"/>
+        <text x="270" y="186" font-size="12" font-weight="600" fill="#E7F2E6">Extension popup</text>
+        <text x="270" y="204" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9" fill="#7C8F81">Brave · Firefox · MV3</text>
+
+        <!-- bridge -->
+        <rect x="500" y="160" width="152" height="64" rx="6" fill="#b7f171" stroke="#B7F171" stroke-width="1.4" fill-opacity="0.06"/>
+        <text x="518" y="186" font-size="12" font-weight="600" fill="#E7F2E6">Loopback bridge</text>
+        <text x="518" y="204" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9" fill="#B7F171">:8765 · JSON</text>
+
+        <!-- queue -->
+        <rect x="688" y="160" width="172" height="64" rx="6" fill="#0F1411" stroke="#33443A"/>
+        <text x="706" y="186" font-size="12" font-weight="600" fill="#E7F2E6">Job queue</text>
+        <text x="706" y="204" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9" fill="#7C8F81">same DownloadQueue</text>
+
+        <!-- console -->
+        <rect x="688" y="300" width="172" height="64" rx="6" fill="#0F1411" stroke="#33443A"/>
+        <text x="706" y="326" font-size="12" font-weight="600" fill="#E7F2E6">Transfer Console</text>
+        <text x="706" y="344" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9" fill="#7C8F81">rows · progress · history</text>
+
+        <!-- output -->
+        <rect x="500" y="300" width="152" height="64" rx="6" fill="#e7f2e6" stroke="#7C8F81" fill-opacity="0.04"/>
+        <text x="518" y="326" font-size="12" font-weight="600" fill="#E7F2E6">Output file</text>
+        <text x="518" y="344" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="9" fill="#7C8F81">.part → final</text>
+
+        <!-- arrow labels, masked -->
+        <rect x="206" y="172" width="30" height="12" rx="2" fill="#080B09"/>
+        <text x="221" y="181" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="8" letter-spacing="0.5" fill="#9CAFA0">TAB</text>
+
+        <rect x="424" y="172" width="76" height="12" rx="2" fill="#080B09"/>
+        <text x="462" y="181" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="8" letter-spacing="0.5" fill="#B7F171">PROBE · ENQUEUE</text>
+
+        <rect x="656" y="172" width="30" height="12" rx="2" fill="#080B09"/>
+        <text x="671" y="181" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="8" letter-spacing="0.5" fill="#9CAFA0">JSON</text>
+
+        <rect x="676" y="246" width="64" height="12" rx="2" fill="#080B09"/>
+        <text x="708" y="255" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="8" letter-spacing="0.5" fill="#9CAFA0">SNAPSHOTS</text>
+
+        <rect x="620" y="262" width="40" height="12" rx="2" fill="#080B09"/>
+        <text x="640" y="271" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="8" letter-spacing="0.5" fill="#9CAFA0">BYTES</text>
+
+        <!-- security note -->
+        <text x="40" y="456" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="8" letter-spacing="1.6" fill="#5E7A4F">SECURITY</text>
+        <text x="40" y="478" font-family="Georgia, 'Times New Roman', serif" font-size="14" font-style="italic" fill="#9CAFA0">Loopback only; the bridge rejects web origins and requires X-Ytdlp-Bridge on writes.</text>
+
+        <!-- legend -->
+        <line x1="40" y1="532" x2="920" y2="532" stroke="#243028" stroke-width="0.8"/>
+        <rect x="40" y="552" width="12" height="12" rx="3" fill="#e7f2e6" stroke="#9CAFA0" fill-opacity="0.05"/>
+        <text x="60" y="562" font-size="10" fill="#7C8F81">browser</text>
+        <rect x="128" y="552" width="12" height="12" rx="3" fill="#0F1411" stroke="#33443A"/>
+        <text x="148" y="562" font-size="10" fill="#7C8F81">extension</text>
+        <rect x="228" y="552" width="12" height="12" rx="3" fill="#b7f171" stroke="#B7F171" fill-opacity="0.06"/>
+        <text x="248" y="562" font-size="10" fill="#7C8F81">bridge</text>
+        <rect x="312" y="552" width="12" height="12" rx="3" fill="#0F1411" stroke="#33443A"/>
+        <text x="332" y="562" font-size="10" fill="#7C8F81">queue / console</text>
+        <rect x="446" y="552" width="12" height="12" rx="3" fill="#e7f2e6" stroke="#7C8F81" fill-opacity="0.04"/>
+        <text x="466" y="562" font-size="10" fill="#7C8F81">output</text>
+        <line x1="532" y1="558" x2="562" y2="558" stroke="#B7F171" stroke-width="1.6"/>
+        <text x="570" y="562" font-size="10" fill="#7C8F81">headline path</text>
+        <line x1="680" y1="558" x2="710" y2="558" stroke="#9CAFA0" stroke-width="1" stroke-dasharray="4 3"/>
+        <text x="718" y="562" font-size="10" fill="#7C8F81">read-only</text>
+      </svg>

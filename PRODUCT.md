@@ -4,11 +4,12 @@
 
 ## What it is
 
-A media extraction and download engine, in Rust, with three surfaces:
+A media extraction and download engine, in Rust, with four surfaces:
 
-1. `ytdlp-core` — the engine: media model, yt-dlp-compatible format selector, extractor registry, downloader.
-2. `ytdlp` CLI — scriptable, `-J` / `-F` / `-f` / `-o` compatible with the yt-dlp flags users already know.
+1. `ytdlp-core` - the engine: media model, yt-dlp-compatible format selector, extractor registry, downloader.
+2. `ytdlp` CLI - scriptable, `-J` / `-F` / `-f` / `-o` compatible with the yt-dlp flags users already know.
 3. Desktop app (GPUI Kit) and Android app (Kotlin + Compose over the same core via JNI).
+4. Browser relay (Brave/Chromium and Firefox) - sends the active tab to the desktop queue over a loopback bridge, with quality presets and format pinning.
 
 ## Who it is for
 

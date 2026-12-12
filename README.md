@@ -24,15 +24,18 @@ The response is not to duplicate the engine. It is one pure-Rust core with three
 
 The mobile app therefore gets identical extraction, selection, transfer and resume behaviour without reimplementing any of it.
 
+The browser extension is a fourth surface, but not a fourth shell: it is a relay over the desktop's loopback bridge, so it uses the same queue, history and downloader.
+
 ## What works
 
 | Piece | State |
 | --- | --- |
-| `ytdlp-core` — model, `-f`/`-S` selectors, extractor registry, HLS/DASH, downloader, merge | done, 650 unit tests |
+| `ytdlp-core` — model, `-f`/`-S` selectors, extractor registry, HLS/DASH, downloader, merge | done, 651 unit tests |
 | Site extractors — 138 total: `youtube`, `direct`, `generic` + 135 site ports | fixture-tested; 57 of the newest 58 probed live |
 | Download pipeline — `.part` resume, retries, rate limit, concurrent fragments, merge | verified end-to-end |
 | Parallel job queue — bounded worker pool, stop/retry/remove, per-job resume | verified with unit and live tests |
 | Queue history — SQLite-backed state and progress across restarts | verified with a kill/relaunch test |
+| Browser extension — Brave/Chromium + Firefox, quality presets, format pinning, loopback bridge | popup and bridge verified end-to-end |
 | YouTube — InnerTube via visionOS + `visitorData`, ANDROID fallback, playlist browse | verified end-to-end |
 | HLS / DASH — parse, assemble, ordered concurrent fragments | verified live (585 MB, 4 workers) |
 | Post-processing — extract audio, remux, recode, embed thumbnail/metadata | verified end-to-end |
@@ -41,9 +44,9 @@ The mobile app therefore gets identical extraction, selection, transfer and resu
 | `ytdlp-desktop` — Transfer Console | built, run, live parallel downloads verified |
 | `ytdlp-ffi` — JNI surface | builds for arm64-v8a and x86_64 |
 | Android app — Kotlin + Compose | APK builds and packages both ABIs |
-| CI / releases — Linux, Windows, macOS, Android workflows | build on every push; assets published on `v*` tags |
+| CI / releases — Linux, Windows, macOS, Android and extension workflows | build on every push; assets published on `v*` tags |
 
-Release binaries (Windows, x86_64): `ytdlp.exe` 7.5 MB, `ytdlp-desktop.exe` 31.5 MB.
+Release binaries (Windows, x86_64): `ytdlp.exe` 7.5 MB, `ytdlp-desktop.exe` 31.8 MB.
 
 ## Site coverage
 
@@ -93,6 +96,8 @@ Grab the bundle for your platform from [Releases](https://github.com/Marin-Kitag
 | Windows x86_64 | `ytdlp-v*-windows-x86_64.zip` — `ytdlp.exe`, `ytdlp-desktop.exe` |
 | macOS arm64 | `ytdlp-v*-macos-arm64.tar.gz` — `ytdlp`, `ytdlp-desktop` |
 | Android | `ytdlp-v*-android-debug.apk` — debug-signed, installable for testing |
+| Brave / Chrome | `ytdlp-v*-chromium-extension.zip` — unpack in `brave://extensions` |
+| Firefox | `ytdlp-v*-firefox-extension.zip` — temporary add-on in `about:debugging` |
 
 ### Run it
 
@@ -250,6 +255,28 @@ Queue history is stored in SQLite at `%APPDATA%\ytdlp-rs\history.db` (`$XDG_STAT
 
 The load sheet occludes the console: clicks on the backdrop cannot reach the queue behind it, and stop/retry/remove/clear-finished are disabled while it is open. The sheet's own controls still work.
 
+### Browser extension
+
+<img src="docs/diagrams/extension-flow.svg" alt="Browser relay: the extension popup probes a loopback bridge, which resolves the chosen selector and enqueues into the same job queue the console displays." width="100%">
+
+<img src="docs/images/extension-popup.png" alt="The extension popup: title, quality chips, format matrix, selector and Download button in the Transfer Console style." width="420">
+
+The relay ships for **Brave/Chromium** (MV3) and **Firefox** (MV3). It reads the active tab, asks the desktop bridge for formats, and sends the chosen selector into the same queue. Quality chips map to best, 1080p, 720p and audio; clicking a format pins its exact id. The console updates live, and the job lands in the same SQLite history.
+
+Brave or Chrome:
+
+1. Open `brave://extensions` (or `chrome://extensions`) and enable **Developer mode**.
+2. **Load unpacked** → select `extensions/chromium`.
+3. Start `ytdlp-desktop.exe`; the **BRIDGE** LED lights at `127.0.0.1:8765`.
+
+Firefox:
+
+1. Open `about:debugging#/runtime/this-firefox`.
+2. **Load Temporary Add-on** → select `extensions/firefox/manifest.json`.
+3. Temporary add-ons disappear on restart; a permanent install needs AMO signing (or an unsigned Developer Edition).
+
+The bridge is loopback-only and accepts only `chrome-extension://` and `moz-extension://` origins; POST requires `X-Ytdlp-Bridge`. If the app is closed, the popup shows **Console offline** with a retry. See [extensions/README.md](extensions/README.md) for install notes and troubleshooting.
+
 ### Android
 
 Kotlin + Compose (Material 3), edge-to-edge, 48 dp touch targets, `ACTION_SEND` for links shared from a browser.
@@ -279,23 +306,26 @@ Progress across JNI is not wired yet: the Compose UI shows an indeterminate bar 
 crates/
   core/      media model, selector engine, extractors, HTTP, downloader, queue
   cli/       the `ytdlp` binary
-  desktop/   GPUI Kit Transfer Console
+  desktop/   GPUI Kit Transfer Console + browser bridge
   ffi/       cdylib exported as libytdlp_rs.so (JNI)
 android/     Gradle project, Kotlin/Compose UI, JNI declarations
+extensions/  shared popup source + Chromium and Firefox manifests
 docs/
   diagrams/  editable HTML sources and exported SVG figures
+  images/    extension popup capture
   mockups/   six explored UI directions
   PARITY.md  measured gap matrix against upstream
 .github/
-  workflows/ Linux, Windows, macOS and Android CI + release publishing
-scripts/     build-android.ps1
+  workflows/ Linux, Windows, macOS, Android and extensions CI
+scripts/     build-android.ps1, build-extensions.ps1
 ```
 
 ## Building
 
 ```powershell
 cargo build --release          # target\release\ytdlp.exe + ytdlp-desktop.exe
-cargo test --workspace         # 655 tests (651 core, 1 desktop, 3 CLI)
+cargo test --workspace         # 657 tests (651 core, 3 desktop, 3 CLI)
+pwsh -File scripts/build-extensions.ps1
 ```
 
 Android:
@@ -314,7 +344,7 @@ Output: `android/app/build/outputs/apk/release/app-release-unsigned.apk` (the CI
 
 ## Continuous integration and releases
 
-Four workflows, one per platform, run on every push and pull request:
+Five workflows run on every push and pull request:
 
 | Workflow | Builds | Release asset on `v*` |
 | --- | --- | --- |
@@ -322,27 +352,29 @@ Four workflows, one per platform, run on every push and pull request:
 | `windows.yml` | core/CLI tests, release CLI + desktop | `ytdlp-v*-windows-x86_64.zip` |
 | `macos.yml` | core/CLI tests, release CLI + desktop (arm64) | `ytdlp-v*-macos-arm64.tar.gz` |
 | `android.yml` | Rust `.so` for two ABIs, debug APK | `ytdlp-v*-android-debug.apk` |
+| `extensions.yml` | validates manifests, checks shared files, zips both add-ons | `ytdlp-v*-chromium-extension.zip`, `ytdlp-v*-firefox-extension.zip` |
 
-On a tag such as `v0.3.0`, each workflow's release job downloads its packaged artifact and publishes it to the matching GitHub Release. A shared `concurrency` group serializes the four uploads, so they add assets to one release instead of racing to create it.
+On a tag such as `v0.4.0`, each workflow's release job downloads its packaged artifact and publishes it to the matching GitHub Release. A shared `concurrency` group serializes the uploads, so they add assets to one release instead of racing to create it.
 
-Current release: [v0.3.3](https://github.com/Marin-Kitagawa/ytdlp-rs/releases/tag/v0.3.3) — 138 extractors, 655 tests, four platform assets.
+Current release: [v0.4.0](https://github.com/Marin-Kitagawa/ytdlp-rs/releases/tag/v0.4.0) — 138 extractors, 657 tests, six release assets.
 
 To cut a release:
 
 ```powershell
-git tag v0.1.0
-git push origin v0.1.0
-gh release view v0.1.0
+git tag v0.4.0
+git push origin v0.4.0
+gh release view v0.4.0
 ```
 
 The Android asset is debug-signed on purpose: the repository does not ship a signing key, and an unsigned release APK would not install.
 
 ## Verification
 
-- `cargo test --workspace` - **655 tests** (651 core, 1 desktop, 3 CLI), no warnings, `cargo fmt --check` clean.
+- `cargo test --workspace` - **657 tests** (651 core, 3 desktop, 3 CLI), no warnings, `cargo fmt --check` clean.
 - Third extractor wave: 8 parallel batches, **58 new ports**, 57 live probes; 27 upstream targets skipped for Cloudflare, retired services, signing or JS rather than faked.
 - Persistence: a 6 MiB download killed at 832 KiB restored as a stopped row at 14%, with retry/remove, from `%APPDATA%\ytdlp-rs\history.db`.
 - Modal isolation: the same click removed a row with the sheet closed, left it intact with the sheet open, and the sheet's ENQUEUE still fired.
+- Browser relay: `/health`, `/probe` and `/enqueue` over HTTP; a `chrome-extension://` preflight returned 204, a web origin returned 403, and the enqueued job appeared live in the console at 25%.
 - CLI on live pages: extraction, format listing, selector fallback, and a 788,493-byte download.
 - Resume, against the same YouTube itag `394` (70.0 MiB):
   - interrupted at ~24 MiB, rerun resumed at **34.1% / 23.9 MiB** and finished at 73,403,376 bytes;
@@ -396,7 +428,7 @@ Register it in `crates/core/src/extractor/mod.rs`. A technically accurate `vcode
 
 - [PRODUCT.md](PRODUCT.md) — what this is for, what it refuses to claim.
 - [DESIGN.md](DESIGN.md) — tokens, type, layout, motion rules.
-- [docs/diagrams](docs/diagrams) — the four figures above, with editable HTML sources and exported SVGs.
+- [docs/diagrams](docs/diagrams) - the five figures above, with editable HTML sources and exported SVGs.
 - [docs/mockups](docs/mockups/index.html) — the six UI directions; 02 is implemented.
 
 ## License

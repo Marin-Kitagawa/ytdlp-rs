@@ -3,7 +3,7 @@
 This is a measured comparison, not a claim of equivalence.
 
 **Upstream snapshot:** yt-dlp `2026.12.06` (`65bef5dc8`), **941 extractor modules**, **222,876 lines** of Python.
-**This port:** 138 extractors, ~45,401 lines of Rust.
+**This port:** 138 extractors, ~46,174 lines of Rust.
 
 A literal feature-for-feature port of 941 extractors is not a session-sized task, and nothing here pretends otherwise. Parity is defined narrowly and honestly:
 
@@ -25,6 +25,7 @@ Everything below is scored against that target.
 | Merge | **Same** | `ffmpeg -c copy`, container chosen from codecs. |
 | Concurrent fragments | **Same** | `-N` for HLS/DASH, ordered assembly, per-fragment retries. |
 | Parallel job queue | **Added** | `-j/--jobs` and the desktop console share a bounded worker pool; stop/retry/remove, resume from `.part`. Upstream has no multi-job queue. |
+| Browser relay | **Added** | Brave/Chromium and Firefox popups over a loopback bridge; quality presets, format pinning, the same queue and history. Upstream has no browser extension. |
 | HLS / DASH | **Partial** | VOD HLS + DASH, byte ranges, init maps, concurrent fragments. No AES-128, DRM, live, or low-latency HLS. |
 | Cookies / auth / proxy | **Partial** | Netscape `cookies.txt`, proxy, User-Agent and Referer. No browser cookie extraction, netrc, or credentials. |
 | Post-processing | **Partial** | `-x`, remux, recode, embed thumbnail/metadata. No subtitles, chapters, SponsorBlock. |
@@ -69,7 +70,7 @@ Run on Windows against `https://www.youtube.com/watch?v=4TqZZrLD6jI`, itag `394`
 | `--no-part` | wrote the target file directly; **0** `.part` files |
 | Local HTTP server test | asserts a real `Range: bytes=50000-` request and byte-identical output |
 
-`cargo test --workspace`: 655 tests (651 core, 1 desktop, 3 CLI).
+`cargo test --workspace`: 657 tests (651 core, 3 desktop, 3 CLI).
 
 ## CLI surface
 
