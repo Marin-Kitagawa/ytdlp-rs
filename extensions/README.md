@@ -37,8 +37,10 @@ Edition with `xpinstall.signatures.required` set to `false`.
 1. Start `ytdlp-desktop.exe`.
 2. Open a video or audio page.
 3. Click the toolbar icon. The popup probes the page.
-4. Choose **BEST**, **1080**, **720**, **AUDIO**, or pin an exact format row.
-   The selector field stays editable for any `-f` syntax the engine accepts.
+4. Choose **BEST**, **1080**, **720**, **AUDIO**, or pin a row. Video-only rows
+   are labeled and pin as `<id>+ba`, so the download keeps sound; muxed and
+   audio-only rows pin as-is. The selector field stays editable for any `-f`
+   syntax the engine accepts.
 5. Click **DOWNLOAD**. The job appears in the console immediately, with the
    same progress, retry, stop and persisted history.
 

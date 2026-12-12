@@ -261,7 +261,7 @@ The load sheet occludes the console: clicks on the backdrop cannot reach the que
 
 <img src="docs/images/extension-popup.png" alt="The extension popup: title, quality chips, format matrix, selector and Download button in the Transfer Console style." width="420">
 
-The relay ships for **Brave/Chromium** (MV3) and **Firefox** (MV3). It reads the active tab, asks the desktop bridge for formats, and sends the chosen selector into the same queue. Quality chips map to best, 1080p, 720p and audio; clicking a format pins its exact id. The console updates live, and the job lands in the same SQLite history.
+The relay ships for **Brave/Chromium** (MV3) and **Firefox** (MV3). It reads the active tab, asks the desktop bridge for formats, and sends the chosen selector into the same queue. Quality chips map to best, 1080p, 720p and audio; clicking a **VIDEO ONLY** row pins that resolution with best audio (`+ba`), while **MUXED** and **AUDIO ONLY** rows pin as-is. The console updates live, and the job lands in the same SQLite history.
 
 Brave or Chrome:
 
@@ -354,16 +354,16 @@ Five workflows run on every push and pull request:
 | `android.yml` | Rust `.so` for two ABIs, debug APK | `ytdlp-v*-android-debug.apk` |
 | `extensions.yml` | validates manifests, checks shared files, zips both add-ons | `ytdlp-v*-chromium-extension.zip`, `ytdlp-v*-firefox-extension.zip` |
 
-On a tag such as `v0.4.0`, each workflow's release job downloads its packaged artifact and publishes it to the matching GitHub Release. A shared `concurrency` group serializes the uploads, so they add assets to one release instead of racing to create it.
+On a tag such as `v0.4.1`, each workflow's release job downloads its packaged artifact and publishes it to the matching GitHub Release. A shared `concurrency` group serializes the uploads, so they add assets to one release instead of racing to create it.
 
-Current release: [v0.4.0](https://github.com/Marin-Kitagawa/ytdlp-rs/releases/tag/v0.4.0) — 138 extractors, 657 tests, six release assets.
+Current release: [v0.4.1](https://github.com/Marin-Kitagawa/ytdlp-rs/releases/tag/v0.4.1) — 138 extractors, 657 tests, six release assets.
 
 To cut a release:
 
 ```powershell
-git tag v0.4.0
-git push origin v0.4.0
-gh release view v0.4.0
+git tag v0.4.1
+git push origin v0.4.1
+gh release view v0.4.1
 ```
 
 The Android asset is debug-signed on purpose: the repository does not ship a signing key, and an unsigned release APK would not install.

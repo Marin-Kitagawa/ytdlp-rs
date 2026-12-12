@@ -122,6 +122,20 @@
     return format.vcodec === "none" ? -1 : heightOf(format);
   }
 
+  function isVideoOnly(format) {
+    return format.vcodec !== "none" && format.acodec === "none";
+  }
+
+  function isAudioOnly(format) {
+    return format.vcodec === "none";
+  }
+
+  function pinSelector(format) {
+    // A video-only stream needs its own audio; a bare video id would download
+    // silently without sound. Audio-only and muxed rows are pinned as-is.
+    return isVideoOnly(format) ? format.format_id + "+ba" : format.format_id;
+  }
+
   function renderFormats(info) {
     const formats = Array.isArray(info.formats) ? info.formats.slice() : [];
     formats.sort((a, b) => formatRank(b) - formatRank(a));
@@ -138,16 +152,27 @@
       row.setAttribute("aria-checked", "false");
       row.dataset.id = format.format_id;
 
-      const tag = format.resolution ||
-        (format.vcodec === "none" ? "AUDIO" : "MEDIA");
-      const codecs = [format.codecs, format.note].filter(Boolean).join(" · ");
+      const kind = isAudioOnly(format)
+        ? "AUDIO ONLY"
+        : isVideoOnly(format)
+          ? "VIDEO ONLY"
+          : "MUXED";
+      const tag = format.resolution || (isAudioOnly(format) ? "AUDIO" : "MEDIA");
+      const codecs = (format.codecs || "")
+        .replace(/\s*\((?:video|audio)\)\s*$/, "")
+        .trim();
+      const detailText = [codecs, format.note].filter(Boolean).join(" · ");
 
       const f = document.createElement("span");
       f.className = "f";
       const name = document.createElement("b");
       name.textContent = tag;
       const detail = document.createElement("span");
-      detail.textContent = codecs || format.protocol || "—";
+      const kindEl = document.createElement("em");
+      kindEl.className = "kind";
+      kindEl.textContent = kind;
+      detail.append(kindEl);
+      if (detailText) detail.append(document.createTextNode(" · " + detailText));
       f.append(name, detail);
 
       const size = document.createElement("span");
@@ -162,7 +187,7 @@
       row.addEventListener("click", () => {
         state.pinned = format.format_id;
         state.preset = null;
-        els.selector.value = format.format_id;
+        els.selector.value = pinSelector(format);
         syncSelection();
       });
       els.matrix.append(row);
@@ -310,12 +335,11 @@
     extractor: "youtube",
     thumbnail: "",
     formats: [
-      { format_id: "313", ext: "webm", protocol: "https", resolution: "3840x2160", height: 2160, codecs: "AV1 + Opus", vcodec: "av01", acodec: "opus", filesize_label: "2.9 GB" },
-      { format_id: "137", ext: "mp4", protocol: "https", resolution: "1920x1080", height: 1080, codecs: "H.264 + AAC", vcodec: "avc1", acodec: "mp4a", filesize_label: "2.8 GB" },
-      { format_id: "136", ext: "mp4", protocol: "https", resolution: "1280x720", height: 720, codecs: "H.264 + AAC", vcodec: "avc1", acodec: "mp4a", filesize_label: "1.1 GB" },
+      { format_id: "313", ext: "webm", protocol: "https", resolution: "3840x2160", height: 2160, codecs: "AV1 (video)", vcodec: "av01", acodec: "none", filesize_label: "2.9 GB" },
+      { format_id: "137", ext: "mp4", protocol: "https", resolution: "1920x1080", height: 1080, codecs: "H.264 (video)", vcodec: "avc1", acodec: "none", filesize_label: "2.8 GB" },
+      { format_id: "136", ext: "mp4", protocol: "https", resolution: "1280x720", height: 720, codecs: "H.264 (video)", vcodec: "avc1", acodec: "none", filesize_label: "1.1 GB" },
       { format_id: "135", ext: "mp4", protocol: "https", resolution: "854x480", height: 480, codecs: "H.264 + AAC", vcodec: "avc1", acodec: "mp4a", filesize_label: "512 MB" },
       { format_id: "251", ext: "webm", protocol: "https", resolution: "", height: 0, codecs: "Opus 143k", vcodec: "none", acodec: "opus", filesize_label: "174 MB" },
-      { format_id: "140", ext: "m4a", protocol: "https", resolution: "", height: 0, codecs: "AAC 129k", vcodec: "none", acodec: "mp4a", filesize_label: "158 MB" },
     ],
   };
 
