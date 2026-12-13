@@ -8,6 +8,7 @@
 //! console shows live per-job rate, aggregate throughput and an event log.
 
 mod bridge;
+mod events;
 mod history;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -15,6 +16,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+use chrono::{Local, TimeZone, Utc};
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::theme::{Theme, ThemeMode};
@@ -48,7 +51,6 @@ const MONO: &str = "Consolas";
 
 const HISTORY: usize = 30;
 const METER_SEGMENTS: usize = 24;
-const LOG_LINES: usize = 8;
 
 actions!(console, [NewJob, CloseSheet]);
 
@@ -68,10 +70,41 @@ enum EventKind {
     Error,
 }
 
+impl EventKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            EventKind::Info => "info",
+            EventKind::Good => "good",
+            EventKind::Warn => "warn",
+            EventKind::Error => "error",
+        }
+    }
+
+    fn from_label(label: &str) -> Self {
+        match label {
+            "good" => EventKind::Good,
+            "warn" => EventKind::Warn,
+            "error" => EventKind::Error,
+            _ => EventKind::Info,
+        }
+    }
+}
+
 struct EventLine {
-    at: u64,
+    /// Unix milliseconds, so restored entries keep a real clock time.
+    at: i64,
     kind: EventKind,
     text: String,
+}
+
+impl EventLine {
+    fn from_record(record: events::EventRecord) -> Self {
+        Self {
+            at: record.at,
+            kind: EventKind::from_label(&record.kind),
+            text: record.text,
+        }
+    }
 }
 
 struct App {
@@ -96,6 +129,7 @@ struct App {
     seen: HashMap<u64, String>,
     history: VecDeque<f64>,
     store: Option<history::HistoryDb>,
+    event_store: Option<events::EventDb>,
     last_persist: Instant,
     repairing: bool,
     repair_cancel: Arc<AtomicBool>,
@@ -162,6 +196,19 @@ fn clock(secs: u64) -> String {
         (secs % 3600) / 60,
         secs % 60
     )
+}
+
+/// Wall-clock label for a persisted event: `HH:MM:SS` today, date + time for
+/// older entries (a previous session or an earlier day).
+fn event_clock(at: i64) -> String {
+    let Some(stamp) = Local.timestamp_millis_opt(at).single() else {
+        return "--:--:--".to_string();
+    };
+    if stamp.date_naive() == Local::now().date_naive() {
+        stamp.format("%H:%M:%S").to_string()
+    } else {
+        stamp.format("%m-%d %H:%M").to_string()
+    }
 }
 
 fn short_error(error: &str) -> String {
@@ -323,6 +370,28 @@ impl App {
             ),
         }
 
+        let event_path = events::events_db_path();
+        let mut event_store = None;
+        let mut restored_events = VecDeque::new();
+        match events::EventDb::open(&event_path) {
+            Ok(db) => {
+                match db.recent(40) {
+                    Ok(records) => {
+                        restored_events = records.into_iter().map(EventLine::from_record).collect();
+                    }
+                    Err(err) => eprintln!(
+                        "[ytdlp-rs] could not read events {}: {err}",
+                        event_path.display()
+                    ),
+                }
+                event_store = Some(db);
+            }
+            Err(err) => eprintln!(
+                "[ytdlp-rs] could not open events {}: {err}",
+                event_path.display()
+            ),
+        }
+
         let mut app = Self {
             url,
             selector,
@@ -345,13 +414,14 @@ impl App {
             seen: HashMap::new(),
             history: VecDeque::new(),
             store,
+            event_store,
             last_persist: Instant::now(),
             repairing: false,
             repair_cancel: Arc::new(AtomicBool::new(false)),
             bridge_port,
             bridge_wake,
             bridge_seen: 0,
-            events: VecDeque::new(),
+            events: restored_events,
             _subs: subs,
         };
 
@@ -594,11 +664,13 @@ impl App {
     }
 
     fn push_event(&mut self, kind: EventKind, text: String) {
-        self.events.push_front(EventLine {
-            at: self.started.elapsed().as_secs(),
-            kind,
-            text,
-        });
+        let at = Utc::now().timestamp_millis();
+        if let Some(store) = self.event_store.as_mut() {
+            if let Err(err) = store.append(at, kind.as_str(), &text) {
+                eprintln!("[ytdlp-rs] could not write event log: {err}");
+            }
+        }
+        self.events.push_front(EventLine { at, kind, text });
         self.events.truncate(40);
     }
 
@@ -1963,7 +2035,7 @@ impl App {
                     .child("no events yet"),
             );
         }
-        for line in self.events.iter().take(LOG_LINES) {
+        for line in self.events.iter() {
             let color = match line.kind {
                 EventKind::Info => MUTED,
                 EventKind::Good => PH,
@@ -1977,7 +2049,7 @@ impl App {
                     .font_family(MONO)
                     .text_size(px(9.5))
                     .text_color(rgb(color))
-                    .child(div().text_color(rgb(MUTED)).child(clock(line.at)))
+                    .child(div().text_color(rgb(MUTED)).child(event_clock(line.at)))
                     .child(
                         div()
                             .flex_1()
@@ -2046,10 +2118,19 @@ impl App {
                 div()
                     .flex_1()
                     .min_h_0()
+                    .flex()
+                    .flex_col()
                     .px(px(18.))
                     .py_4()
                     .child(self.label("EVENT LOG"))
-                    .child(log),
+                    .child(
+                        div()
+                            .id("event-scroll")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .child(log),
+                    ),
             )
             .child(div().h(px(1.)).bg(rgb(LINE)))
             .child(

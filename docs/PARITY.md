@@ -3,7 +3,7 @@
 This is a measured comparison, not a claim of equivalence.
 
 **Upstream snapshot:** yt-dlp `2026.12.06` (`65bef5dc8`), **941 extractor modules**, **222,876 lines** of Python.
-**This port:** 138 extractors, ~47,098 lines of Rust.
+**This port:** 138 extractors, ~47,347 lines of Rust.
 
 A literal feature-for-feature port of 941 extractors is not a session-sized task, and nothing here pretends otherwise. Parity is defined narrowly and honestly:
 
@@ -70,7 +70,7 @@ Run on Windows against `https://www.youtube.com/watch?v=4TqZZrLD6jI`, itag `394`
 | `--no-part` | wrote the target file directly; **0** `.part` files |
 | Local HTTP server test | asserts a real `Range: bytes=50000-` request and byte-identical output |
 
-`cargo test --workspace`: 669 tests (662 core, 4 desktop, 3 CLI).
+`cargo test --workspace`: 672 tests (662 core, 7 desktop, 3 CLI).
 
 ## CLI surface
 

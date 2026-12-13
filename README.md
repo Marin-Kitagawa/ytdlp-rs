@@ -267,6 +267,15 @@ Finished rows whose saved selection was video-only and still lack sound are mark
 
 The load sheet occludes the console: clicks on the backdrop cannot reach the queue behind it, and stop/retry/remove/copy/redownload/repair/clear-finished are disabled while it is open. The sheet's own controls still work.
 
+The event log is append-only in its own SQLite file, `%APPDATA%\ytdlp-rs\events.db` (`$XDG_STATE_HOME` or `~/.local/state` elsewhere), separate from job history so log retention cannot touch the queue. Startup restores the latest 40 entries and the panel shows wall-clock times: `HH:MM:SS` for today, date + time for older sessions. The table keeps the newest 20,000 events and drops anything older than 180 days; `at` is indexed. SQLite is the right fit at this volume — already bundled, ACID, one indexed append per event — while a server database or an analytical engine would add an install and a process for a few rows a day. Any SQLite client can read it:
+
+```sql
+SELECT datetime(at / 1000, 'unixepoch', 'localtime') AS time, kind, text
+FROM events
+ORDER BY id DESC
+LIMIT 50;
+```
+
 ### Browser extension
 
 <img src="docs/diagrams/extension-flow.svg" alt="Browser relay: the extension popup probes a loopback bridge, which resolves the chosen selector and enqueues into the same job queue the console displays." width="100%">
@@ -336,7 +345,7 @@ scripts/     build-android.ps1, build-extensions.ps1
 
 ```powershell
 cargo build --release          # target\release\ytdlp.exe + ytdlp-desktop.exe
-cargo test --workspace         # 669 tests (662 core, 4 desktop, 3 CLI)
+cargo test --workspace         # 672 tests (662 core, 7 desktop, 3 CLI)
 pwsh -File scripts/build-extensions.ps1
 ```
 
@@ -366,29 +375,30 @@ Five workflows run on every push and pull request:
 | `android.yml` | Rust `.so` for two ABIs, debug APK | `ytdlp-v*-android-debug.apk` |
 | `extensions.yml` | validates manifests, checks shared files, zips both add-ons | `ytdlp-v*-chromium-extension.zip`, `ytdlp-v*-firefox-extension.zip` |
 
-On a tag such as `v0.4.4`, each workflow's release job downloads its packaged artifact and publishes it to the matching GitHub Release. A shared `concurrency` group serializes the uploads, so they add assets to one release instead of racing to create it.
+On a tag such as `v0.4.5`, each workflow's release job downloads its packaged artifact and publishes it to the matching GitHub Release. A shared `concurrency` group serializes the uploads, so they add assets to one release instead of racing to create it.
 
-Current release: [v0.4.4](https://github.com/Marin-Kitagawa/ytdlp-rs/releases/tag/v0.4.4) — 138 extractors, 669 tests, six release assets.
+Current release: [v0.4.5](https://github.com/Marin-Kitagawa/ytdlp-rs/releases/tag/v0.4.5) — 138 extractors, 672 tests, six release assets.
 
 To cut a release:
 
 ```powershell
-git tag v0.4.4
-git push origin v0.4.4
-gh release view v0.4.4
+git tag v0.4.5
+git push origin v0.4.5
+gh release view v0.4.5
 ```
 
 The Android asset is debug-signed on purpose: the repository does not ship a signing key, and an unsigned release APK would not install.
 
 ## Verification
 
-- `cargo test --workspace` - **669 tests** (662 core, 4 desktop, 3 CLI), no warnings, `cargo fmt --check` clean.
+- `cargo test --workspace` - **672 tests** (662 core, 7 desktop, 3 CLI), no warnings, `cargo fmt --check` clean.
 - Third extractor wave: 8 parallel batches, **58 new ports**, 57 live probes; 27 upstream targets skipped for Cloudflare, retired services, signing or JS rather than faked.
 - Persistence: a 6 MiB download killed at 832 KiB restored as a stopped row at 14%, with retry/remove, from `%APPDATA%\ytdlp-rs\history.db`.
 - History source/redownload: a silent 133-only job was restored after a restart, **copy source link** put the original watch URL on the clipboard, and **redownload** opened the sheet prefilled with `133+ba`; enqueue produced 744,412 bytes with ffprobe reporting `h264` + `aac`. The original database was not migrated or cleared.
 - Audio regression: the 17 saved jobs were all pinned to bare video ids (`313`, `137`, `248`, `299`, `271`, `315`, `401`) with `acodec: none` and no audio stream; a saved file ffprobed as `h264|video` only. Re-running those exact URLs with `+ba` produced `313+140`, `137+140` and `248+140` merges. The bridge now turns a bare `133` into `133+ba` and downloaded 744,412 bytes with `h264` + `aac`.
 - Audio repair: a 433,081-byte `133`-only file and a 195,278-byte `160`-only file became 742,416 and 504,021 bytes; ffprobe reported `h264` + `aac` for both. Only the missing audio was downloaded each time. A second run returned **already has audio** without touching the file, and both rows stayed repaired after a restart.
 - Tooltips: hovering the row copy action showed "Copy the page link this job was downloaded from" in the console style, and every queue control, filter and row action carries one.
+- Event log: a bridge-start event and a completed job were read back from `events.db` by a separate SQLite connection; after relaunch the panel showed the previous session's entries with wall-clock times, followed by the new session's entries, newest first.
 - Modal isolation: the same click removed a row with the sheet closed, left it intact with the sheet open, and the sheet's ENQUEUE still fired.
 - Browser relay: `/health`, `/probe` and `/enqueue` over HTTP; a `chrome-extension://` preflight returned 204, a web origin returned 403, and the enqueued job appeared live in the console at 25%.
 - CLI on live pages: extraction, format listing, selector fallback, and a 788,493-byte download.

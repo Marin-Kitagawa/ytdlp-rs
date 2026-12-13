@@ -8750,7 +8750,7 @@ dependencies = [
 
 [[package]]
 name = "ytdlp-cli"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "clap",
  "serde_json",
@@ -8759,7 +8759,7 @@ dependencies = [
 
 [[package]]
 name = "ytdlp-core"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "once_cell",
  "regex",
@@ -8772,8 +8772,9 @@ dependencies = [
 
 [[package]]
 name = "ytdlp-desktop"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
+ "chrono",
  "gpui-kit",
  "rusqlite",
  "serde",
@@ -8784,7 +8785,7 @@ dependencies = [
 
 [[package]]
 name = "ytdlp-ffi"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "jni",
  "serde",
