@@ -211,6 +211,9 @@ fn enqueue(mut request: Request, shared: &Shared, origin: Option<&str>) {
             }
         },
     };
+    // Old extensions and hand-written clients can send a bare video id.
+    // Repair it before resolving so the job always carries audio.
+    let selector = ytdlp_core::ensure_audio(&info, &selector);
     let selection = match resolve(&info, &selector) {
         Ok(selection) => selection,
         Err(error) => {
@@ -234,6 +237,7 @@ fn enqueue(mut request: Request, shared: &Shared, origin: Option<&str>) {
         "id": id,
         "title": title,
         "format_id": format_id,
+        "selector": selector,
         "summary": summary,
     });
     respond(request, 200, body.to_string(), origin);

@@ -250,6 +250,8 @@ The desktop app is a queue manager, drawn as a dark instrument panel with one si
 - per-row **stop**, **retry**, **remove** and **reveal in Explorer**;
 - per-row **copy source link** and **redownload**, so a job can be repeated after the browser tab is gone.
 
+Format rows are labelled **VIDEO ONLY**, **MUXED** or **AUDIO ONLY**. Clicking a video-only row pins `<id>+ba` (for example `313+ba`), never the bare stream, so the selector shows the merge that will run. A hand-typed bare video id or `bestvideo` is upgraded the same way and marked **AUDIO AUTO-MUXED**; muxed and audio-only choices keep their exact id. The only way to get a silent file is to leave the video-only stream in place through an explicit selector the app cannot safely rewrite.
+
 `ytdlp-desktop <url>...` queues URLs with the default selector. Every control is keyboard reachable and exposed through AccessKit. Release builds use the Windows GUI subsystem, so double-clicking the executable does not open a console or Windows Terminal; debug builds keep the console for logs. The implemented direction is 02 of the six explored in [docs/mockups](docs/mockups/index.html).
 
 Queue history is stored in SQLite at `%APPDATA%\ytdlp-rs\history.db` (`$XDG_STATE_HOME` or `~/.local/state` elsewhere). A job that was queued or running when the app closed returns as a **stopped** row with its saved percentage and byte count; **retry** resumes from the `.part` file. Completed and failed jobs are restored too, and clear-done/remove update the database immediately. A corrupt payload is skipped rather than discarding the whole history.
@@ -266,7 +268,7 @@ The load sheet occludes the console: clicks on the backdrop cannot reach the que
 
 <img src="docs/images/extension-popup.png" alt="The extension popup: title, quality chips, format matrix, selector and Download button in the Transfer Console style." width="420">
 
-The relay ships for **Brave/Chromium** (MV3) and **Firefox** (MV3). It reads the active tab, asks the desktop bridge for formats, and sends the chosen selector into the same queue. Quality chips map to best, 1080p, 720p and audio; clicking a **VIDEO ONLY** row pins that resolution with best audio (`+ba`), while **MUXED** and **AUDIO ONLY** rows pin as-is. The console updates live, and the job lands in the same SQLite history.
+The relay ships for **Brave/Chromium** (MV3) and **Firefox** (MV3). It reads the active tab, asks the desktop bridge for formats, and sends the chosen selector into the same queue. Quality chips map to best, 1080p, 720p and audio; clicking a **VIDEO ONLY** row pins that resolution with best audio (`+ba`), while **MUXED** and **AUDIO ONLY** rows pin as-is. The bridge repeats that repair on the receiving side, so a bare video id from an older unpacked popup still downloads with sound. The console updates live, and the job lands in the same SQLite history.
 
 Brave or Chrome:
 
@@ -329,7 +331,7 @@ scripts/     build-android.ps1, build-extensions.ps1
 
 ```powershell
 cargo build --release          # target\release\ytdlp.exe + ytdlp-desktop.exe
-cargo test --workspace         # 661 tests (655 core, 3 desktop, 3 CLI)
+cargo test --workspace         # 664 tests (658 core, 3 desktop, 3 CLI)
 pwsh -File scripts/build-extensions.ps1
 ```
 
@@ -359,26 +361,27 @@ Five workflows run on every push and pull request:
 | `android.yml` | Rust `.so` for two ABIs, debug APK | `ytdlp-v*-android-debug.apk` |
 | `extensions.yml` | validates manifests, checks shared files, zips both add-ons | `ytdlp-v*-chromium-extension.zip`, `ytdlp-v*-firefox-extension.zip` |
 
-On a tag such as `v0.4.2`, each workflow's release job downloads its packaged artifact and publishes it to the matching GitHub Release. A shared `concurrency` group serializes the uploads, so they add assets to one release instead of racing to create it.
+On a tag such as `v0.4.3`, each workflow's release job downloads its packaged artifact and publishes it to the matching GitHub Release. A shared `concurrency` group serializes the uploads, so they add assets to one release instead of racing to create it.
 
-Current release: [v0.4.2](https://github.com/Marin-Kitagawa/ytdlp-rs/releases/tag/v0.4.2) — 138 extractors, 661 tests, six release assets.
+Current release: [v0.4.3](https://github.com/Marin-Kitagawa/ytdlp-rs/releases/tag/v0.4.3) — 138 extractors, 664 tests, six release assets.
 
 To cut a release:
 
 ```powershell
-git tag v0.4.2
-git push origin v0.4.2
-gh release view v0.4.2
+git tag v0.4.3
+git push origin v0.4.3
+gh release view v0.4.3
 ```
 
 The Android asset is debug-signed on purpose: the repository does not ship a signing key, and an unsigned release APK would not install.
 
 ## Verification
 
-- `cargo test --workspace` - **661 tests** (655 core, 3 desktop, 3 CLI), no warnings, `cargo fmt --check` clean.
+- `cargo test --workspace` - **664 tests** (658 core, 3 desktop, 3 CLI), no warnings, `cargo fmt --check` clean.
 - Third extractor wave: 8 parallel batches, **58 new ports**, 57 live probes; 27 upstream targets skipped for Cloudflare, retired services, signing or JS rather than faked.
 - Persistence: a 6 MiB download killed at 832 KiB restored as a stopped row at 14%, with retry/remove, from `%APPDATA%\ytdlp-rs\history.db`.
 - History source/redownload: a silent 133-only job was restored after a restart, **copy source link** put the original watch URL on the clipboard, and **redownload** opened the sheet prefilled with `133+ba`; enqueue produced 744,412 bytes with ffprobe reporting `h264` + `aac`. The original database was not migrated or cleared.
+- Audio regression: the 17 saved jobs were all pinned to bare video ids (`313`, `137`, `248`, `299`, `271`, `315`, `401`) with `acodec: none` and no audio stream; a saved file ffprobed as `h264|video` only. Re-running those exact URLs with `+ba` produced `313+140`, `137+140` and `248+140` merges. The bridge now turns a bare `133` into `133+ba` and downloaded 744,412 bytes with `h264` + `aac`.
 - Modal isolation: the same click removed a row with the sheet closed, left it intact with the sheet open, and the sheet's ENQUEUE still fired.
 - Browser relay: `/health`, `/probe` and `/enqueue` over HTTP; a `chrome-extension://` preflight returned 204, a web origin returned 403, and the enqueued job appeared live in the console at 25%.
 - CLI on live pages: extraction, format listing, selector fallback, and a 788,493-byte download.

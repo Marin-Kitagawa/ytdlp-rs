@@ -695,6 +695,48 @@ pub fn resolve(info: &Info, selector: &str) -> Result<Selection, SelectError> {
     resolve_parsed(info, &parsed)
 }
 
+/// Selector written by a format row. A video-only stream must be paired with
+/// audio, otherwise a resolution click downloads a silent file; muxed and
+/// audio-only rows keep their exact id.
+pub fn row_selector(format: &Format) -> String {
+    if format.is_video_only() {
+        format!("{}+ba", format.format_id)
+    } else {
+        format.format_id.clone()
+    }
+}
+
+/// Repair a selector that resolves to a silent, video-only selection by
+/// appending best audio. This is the GUI/bridge safety net for a hand-typed
+/// format id or an old browser relay; the CLI keeps exact `-f` semantics.
+///
+/// Selectors with an alternative chain (`/`) are left alone because appending
+/// would change the parse, and selectors that already resolve with audio or to
+/// a muxed/audio-only format are returned unchanged.
+pub fn ensure_audio(info: &Info, selector: &str) -> String {
+    if selector.contains('/') {
+        return selector.to_string();
+    }
+    let silent = match resolve(info, selector) {
+        Ok(selection) => {
+            selection.audio.is_none()
+                && selection
+                    .video
+                    .as_ref()
+                    .map(Format::is_video_only)
+                    .unwrap_or(false)
+        }
+        Err(_) => false,
+    };
+    if silent {
+        let merged = format!("{selector}+ba");
+        if resolve(info, &merged).is_ok() {
+            return merged;
+        }
+    }
+    selector.to_string()
+}
+
 pub fn resolve_parsed(info: &Info, selector: &Selector) -> Result<Selection, SelectError> {
     resolve_inner(info, selector, false)
 }
@@ -844,6 +886,33 @@ mod tests {
         assert_eq!(sel.format_id, "137+140");
         assert!(sel.requires_merge);
         assert_eq!(sel.container_ext(), "mp4");
+    }
+
+    #[test]
+    fn row_selector_pairs_video_only_with_audio() {
+        let info = library();
+        assert_eq!(row_selector(&info.formats[0]), "137+ba");
+        assert_eq!(row_selector(&info.formats[2]), "18");
+        assert_eq!(row_selector(&info.formats[3]), "140");
+    }
+
+    #[test]
+    fn ensure_audio_repairs_bare_video_ids() {
+        let info = library();
+        assert_eq!(ensure_audio(&info, "137"), "137+ba");
+        let sel = resolve(&info, &ensure_audio(&info, "137")).unwrap();
+        assert_eq!(sel.format_id, "137+251");
+        assert!(sel.audio.is_some());
+        assert!(sel.requires_merge);
+        assert_eq!(ensure_audio(&info, "bestvideo"), "bestvideo+ba");
+    }
+
+    #[test]
+    fn ensure_audio_leaves_complete_selectors_alone() {
+        let info = library();
+        for selector in ["137+140", "b", "251", "18", "137/18", "999"] {
+            assert_eq!(ensure_audio(&info, selector), selector, "{selector}");
+        }
     }
 
     #[test]

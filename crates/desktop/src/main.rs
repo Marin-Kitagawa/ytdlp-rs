@@ -25,7 +25,7 @@ use gpui_kit::*;
 use ytdlp_core::download::{DownloadOptions, DEFAULT_TEMPLATE};
 use ytdlp_core::model::human_bytes;
 use ytdlp_core::queue::{DownloadQueue, JobSnapshot, JobState};
-use ytdlp_core::{resolve, Format, Info, Selection, DEFAULT_SELECTOR};
+use ytdlp_core::{ensure_audio, resolve, row_selector, Format, Info, Selection, DEFAULT_SELECTOR};
 
 const BG: u32 = 0x080B09;
 const PANEL: u32 = 0x0F1411;
@@ -78,6 +78,7 @@ struct App {
     info: Option<Info>,
     formats: Vec<Format>,
     pinned: Option<usize>,
+    audio_auto: bool,
     selection: Option<Selection>,
     error: Option<String>,
     busy: bool,
@@ -311,6 +312,7 @@ impl App {
             info: None,
             formats: Vec::new(),
             pinned: None,
+            audio_auto: false,
             selection: None,
             error: None,
             busy: false,
@@ -437,10 +439,9 @@ impl App {
         let Some(info) = &self.info else {
             return;
         };
-        let selector = match self.pinned.and_then(|index| self.formats.get(index)) {
-            Some(format) => format.format_id.clone(),
-            None => self.selector_text(cx),
-        };
+        let typed = self.selector_text(cx);
+        let selector = ensure_audio(info, &typed);
+        self.audio_auto = selector != typed;
         match resolve(info, &selector) {
             Ok(selection) => {
                 self.selection = Some(selection);
@@ -473,6 +474,7 @@ impl App {
         self.info = None;
         self.formats.clear();
         self.pinned = None;
+        self.audio_auto = false;
         self.selection = None;
         self.error = None;
         self.busy = false;
@@ -2120,7 +2122,18 @@ impl App {
                                     .text_size(px(10.))
                                     .text_color(rgb(MUTED))
                                     .child(summary),
-                            ),
+                            )
+                            .when(self.audio_auto, |this| {
+                                this.child(
+                                    div()
+                                        .font_family(MONO)
+                                        .text_size(px(9.5))
+                                        .text_color(rgb(PH_DIM))
+                                        .child(
+                                            "AUDIO AUTO-MUXED · +ba added to a video-only selector",
+                                        ),
+                                )
+                            }),
                     )
                     .child(
                         div()
@@ -2184,6 +2197,14 @@ impl App {
             .bytes()
             .map(human_bytes)
             .unwrap_or_else(|| "~".to_string());
+        let kind = if format.is_audio_only() {
+            "AUDIO ONLY"
+        } else if format.is_video_only() {
+            "VIDEO ONLY"
+        } else {
+            "MUXED"
+        };
+        let pin = row_selector(format);
 
         let mut row = div()
             .id(("format", index))
@@ -2196,8 +2217,13 @@ impl App {
             .border_color(rgb(LINE))
             .cursor_pointer()
             .hover(|style| style.bg(rgb(RAISE)))
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, window, cx| {
                 this.pinned = Some(index);
+                // A video-only row maps to `<id>+ba`, so the field shows the
+                // merge that will actually run. Editing the field clears the pin.
+                this.selector.update(cx, |state, cx| {
+                    state.set_value(pin.clone(), window, cx);
+                });
                 this.recompute(cx);
                 cx.notify();
             }))
@@ -2219,7 +2245,7 @@ impl App {
                             .font_family(MONO)
                             .text_size(px(9.5))
                             .text_color(rgb(MUTED))
-                            .child(format!("{} · {}", format.format_id, format.ext)),
+                            .child(format!("{} · {} · {}", format.format_id, format.ext, kind)),
                     ),
             )
             .child(
