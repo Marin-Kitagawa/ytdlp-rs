@@ -150,6 +150,7 @@ mod tests {
             },
             out_dir: PathBuf::from("."),
             template: "%(id)s.%(ext)s".into(),
+            repaired: false,
         }
     }
 
@@ -170,5 +171,14 @@ mod tests {
         let loaded = db.load().expect("load");
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].id, 2);
+    }
+
+    #[test]
+    fn old_payload_without_repair_flag_still_loads() {
+        let mut value = serde_json::to_value(sample(1)).expect("payload");
+        value.as_object_mut().expect("object").remove("repaired");
+        let job: SavedJob = serde_json::from_value(value).expect("legacy payload");
+        assert!(!job.repaired);
+        assert!(!job.needs_audio_repair());
     }
 }

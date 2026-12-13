@@ -3,7 +3,7 @@
 This is a measured comparison, not a claim of equivalence.
 
 **Upstream snapshot:** yt-dlp `2026.12.06` (`65bef5dc8`), **941 extractor modules**, **222,876 lines** of Python.
-**This port:** 138 extractors, ~46,471 lines of Rust.
+**This port:** 138 extractors, ~47,098 lines of Rust.
 
 A literal feature-for-feature port of 941 extractors is not a session-sized task, and nothing here pretends otherwise. Parity is defined narrowly and honestly:
 
@@ -24,7 +24,7 @@ Everything below is scored against that target.
 | `.part` / direct writes | **Same** | `--part` (default) / `--no-part`. |
 | Merge | **Same** | `ffmpeg -c copy`, container chosen from codecs. |
 | Concurrent fragments | **Same** | `-N` for HLS/DASH, ordered assembly, per-fragment retries. |
-| Parallel job queue | **Added** | `-j/--jobs` and the desktop console share a bounded worker pool; stop/retry/remove, resume from `.part`. History rows keep the page URL, so a job can be copied or redownloaded into a fresh job after its browser tab is gone. Video-only format rows pin as `<id>+ba`, and a bare video id is repaired before enqueue, so the GUI and bridge never download a silent stream by accident. Upstream has no multi-job queue. |
+| Parallel job queue | **Added** | `-j/--jobs` and the desktop console share a bounded worker pool; stop/retry/remove, resume from `.part`. History rows keep the page URL, so a job can be copied or redownloaded into a fresh job after its browser tab is gone. Video-only format rows pin as `<id>+ba`, and a bare video id is repaired before enqueue, so the GUI and bridge never download a silent stream by accident. Finished silent files can be repaired in place by downloading only the missing audio; per-row and bulk actions keep the video. Upstream has no multi-job queue. |
 | Browser relay | **Added** | Brave/Chromium and Firefox popups over a loopback bridge; quality presets, format pinning, the same queue and history. Upstream has no browser extension. |
 | HLS / DASH | **Partial** | VOD HLS + DASH, byte ranges, init maps, concurrent fragments. No AES-128, DRM, live, or low-latency HLS. |
 | Cookies / auth / proxy | **Partial** | Netscape `cookies.txt`, proxy, User-Agent and Referer. No browser cookie extraction, netrc, or credentials. |
@@ -70,7 +70,7 @@ Run on Windows against `https://www.youtube.com/watch?v=4TqZZrLD6jI`, itag `394`
 | `--no-part` | wrote the target file directly; **0** `.part` files |
 | Local HTTP server test | asserts a real `Range: bytes=50000-` request and byte-identical output |
 
-`cargo test --workspace`: 664 tests (658 core, 3 desktop, 3 CLI).
+`cargo test --workspace`: 669 tests (662 core, 4 desktop, 3 CLI).
 
 ## CLI surface
 

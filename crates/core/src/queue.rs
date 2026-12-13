@@ -55,6 +55,10 @@ pub struct JobSnapshot {
     pub state: JobState,
     pub done: u64,
     pub total: Option<u64>,
+    /// The saved selection is video-only, so the file can exist without sound.
+    pub silent: bool,
+    /// Audio repair already succeeded (or found audio) for this job.
+    pub repaired: bool,
 }
 
 impl JobSnapshot {
@@ -81,12 +85,24 @@ pub struct SavedJob {
     pub selection: Selection,
     pub out_dir: PathBuf,
     pub template: String,
+    /// Audio repair completed for a previously silent file. Older history
+    /// payloads omit this field and deserialize as `false`.
+    #[serde(default)]
+    pub repaired: bool,
 }
 
 impl SavedJob {
     /// The page the download started from (a watch URL, not a format URL).
     pub fn source_url(&self) -> &str {
         &self.info.webpage_url
+    }
+
+    /// A completed job whose file was downloaded as a silent video stream and
+    /// has not been repaired yet.
+    pub fn needs_audio_repair(&self) -> bool {
+        !self.repaired
+            && self.selection.is_silent_video()
+            && matches!(self.state, JobState::Done(_))
     }
 
     /// A selector that reproduces this job. When the saved choice was a
@@ -130,6 +146,7 @@ impl Job {
             selection: self.selection.clone(),
             out_dir: self.out_dir.clone(),
             template: self.template.clone(),
+            repaired: self.snapshot.repaired,
         }
     }
 }
@@ -198,6 +215,8 @@ impl DownloadQueue {
             state: JobState::Queued,
             done: 0,
             total: selection.total_bytes(),
+            silent: selection.is_silent_video(),
+            repaired: false,
         };
         if let Ok(mut guard) = self.shared.0.lock() {
             guard.jobs.push(Job {
@@ -298,6 +317,18 @@ impl DownloadQueue {
         })
     }
 
+    /// Mark a completed job's audio repair as done. Persisted through
+    /// [`DownloadQueue::saved`], so the offer does not return after a restart.
+    pub fn mark_repaired(&self, id: u64) -> bool {
+        if let Ok(mut guard) = self.shared.0.lock() {
+            if let Some(job) = guard.jobs.iter_mut().find(|job| job.snapshot.id == id) {
+                job.snapshot.repaired = true;
+                return true;
+            }
+        }
+        false
+    }
+
     /// Restore a saved job without starting it. A job that was queued or
     /// running when the process ended becomes stopped, keeping its last
     /// progress; retry then resumes from the `.part` file.
@@ -320,6 +351,8 @@ impl DownloadQueue {
                     state,
                     done: saved.done,
                     total,
+                    silent: saved.selection.is_silent_video(),
+                    repaired: saved.repaired,
                 },
                 info: saved.info,
                 selection: saved.selection,
@@ -560,6 +593,7 @@ mod tests {
             selection,
             out_dir: PathBuf::from("."),
             template: String::new(),
+            repaired: false,
         }
     }
 
@@ -625,6 +659,22 @@ mod tests {
         assert_eq!(record.source_url(), "https://www.youtube.com/watch?v=abc");
         assert_eq!(record.redownload_selector(), "137+ba");
         assert!(queue.saved_job(99).is_none());
+    }
+
+    #[test]
+    fn repair_state_is_recorded_and_restored() {
+        let queue = DownloadQueue::new(1);
+        queue.restore(saved_with(selection_for(video("137", Some("none")))));
+        let snapshot = &queue.snapshot()[0];
+        assert!(snapshot.silent);
+        assert!(!snapshot.repaired);
+        assert!(queue.mark_repaired(1));
+        assert!(queue.snapshot()[0].repaired);
+        assert!(queue.saved_job(1).expect("job").repaired);
+
+        let restored = DownloadQueue::new(1);
+        restored.restore(queue.saved_job(1).expect("job"));
+        assert!(restored.snapshot()[0].repaired);
     }
 
     #[test]
@@ -851,6 +901,7 @@ mod tests {
             selection,
             out_dir: dir,
             template: "%(id)s.%(ext)s".to_string(),
+            repaired: false,
         };
 
         queue.restore(saved.clone());

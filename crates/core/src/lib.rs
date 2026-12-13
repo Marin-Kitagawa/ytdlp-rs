@@ -14,6 +14,7 @@ pub mod model;
 pub mod playlist;
 pub mod postprocess;
 pub mod queue;
+pub mod repair;
 pub mod selector;
 
 pub use extractor::{extract, Ctx, Extractor};

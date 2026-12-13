@@ -14,8 +14,8 @@ android {
         applicationId = "dev.ytdlprs"
         minSdk = 26
         targetSdk = 37
-        versionCode = 10
-        versionName = "0.4.3"
+        versionCode = 11
+        versionName = "0.4.4"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")

@@ -248,7 +248,8 @@ The desktop app is a queue manager, drawn as a dark instrument panel with one si
 - disk free, connection facts and an event log built from real state transitions;
 - filters for all, active, done and errors;
 - per-row **stop**, **retry**, **remove** and **reveal in Explorer**;
-- per-row **copy source link** and **redownload**, so a job can be repeated after the browser tab is gone.
+- per-row **copy source link** and **redownload**, so a job can be repeated after the browser tab is gone;
+- hover tooltips on every queue control, filter and row action.
 
 Format rows are labelled **VIDEO ONLY**, **MUXED** or **AUDIO ONLY**. Clicking a video-only row pins `<id>+ba` (for example `313+ba`), never the bare stream, so the selector shows the merge that will run. A hand-typed bare video id or `bestvideo` is upgraded the same way and marked **AUDIO AUTO-MUXED**; muxed and audio-only choices keep their exact id. The only way to get a silent file is to leave the video-only stream in place through an explicit selector the app cannot safely rewrite.
 
@@ -260,7 +261,11 @@ Each row also keeps the page it was loaded from. **Copy source link** puts that 
 
 <img src="docs/images/console-redownload.png" alt="Redownload from history: the load sheet is prefilled with the original watch URL, formats are refetched, and the selector shows 133+ba with a 133 + 140 merge summary." width="680">
 
-The load sheet occludes the console: clicks on the backdrop cannot reach the queue behind it, and stop/retry/remove/copy/redownload/clear-finished are disabled while it is open. The sheet's own controls still work.
+Finished rows whose saved selection was video-only and still lack sound are marked **NO AUDIO** and gain a **♪ repair** action. **REPAIR AUDIO N** in the queue header repairs all of them. Repair re-extracts the page, downloads only best audio, remuxes it into the existing video with `ffmpeg -c copy`, and verifies the result with `ffprobe`; the video is not downloaded again. MP4 keeps AAC and WebM keeps Opus, with incompatible audio transcoded; the silent original is held as `<stem>.silent-backup.<ext>` only until the swap succeeds. Success is stored in history, so repaired rows lose the badge and the action after a restart. While a batch runs the header button becomes **STOP REPAIR** and stops after the current file.
+
+<img src="docs/images/console-audio-repair.png" alt="Two finished video-only jobs marked NO AUDIO, each with a repair (music note) action, and a REPAIR AUDIO 2 button in the queue header." width="760">
+
+The load sheet occludes the console: clicks on the backdrop cannot reach the queue behind it, and stop/retry/remove/copy/redownload/repair/clear-finished are disabled while it is open. The sheet's own controls still work.
 
 ### Browser extension
 
@@ -331,7 +336,7 @@ scripts/     build-android.ps1, build-extensions.ps1
 
 ```powershell
 cargo build --release          # target\release\ytdlp.exe + ytdlp-desktop.exe
-cargo test --workspace         # 664 tests (658 core, 3 desktop, 3 CLI)
+cargo test --workspace         # 669 tests (662 core, 4 desktop, 3 CLI)
 pwsh -File scripts/build-extensions.ps1
 ```
 
@@ -361,27 +366,29 @@ Five workflows run on every push and pull request:
 | `android.yml` | Rust `.so` for two ABIs, debug APK | `ytdlp-v*-android-debug.apk` |
 | `extensions.yml` | validates manifests, checks shared files, zips both add-ons | `ytdlp-v*-chromium-extension.zip`, `ytdlp-v*-firefox-extension.zip` |
 
-On a tag such as `v0.4.3`, each workflow's release job downloads its packaged artifact and publishes it to the matching GitHub Release. A shared `concurrency` group serializes the uploads, so they add assets to one release instead of racing to create it.
+On a tag such as `v0.4.4`, each workflow's release job downloads its packaged artifact and publishes it to the matching GitHub Release. A shared `concurrency` group serializes the uploads, so they add assets to one release instead of racing to create it.
 
-Current release: [v0.4.3](https://github.com/Marin-Kitagawa/ytdlp-rs/releases/tag/v0.4.3) — 138 extractors, 664 tests, six release assets.
+Current release: [v0.4.4](https://github.com/Marin-Kitagawa/ytdlp-rs/releases/tag/v0.4.4) — 138 extractors, 669 tests, six release assets.
 
 To cut a release:
 
 ```powershell
-git tag v0.4.3
-git push origin v0.4.3
-gh release view v0.4.3
+git tag v0.4.4
+git push origin v0.4.4
+gh release view v0.4.4
 ```
 
 The Android asset is debug-signed on purpose: the repository does not ship a signing key, and an unsigned release APK would not install.
 
 ## Verification
 
-- `cargo test --workspace` - **664 tests** (658 core, 3 desktop, 3 CLI), no warnings, `cargo fmt --check` clean.
+- `cargo test --workspace` - **669 tests** (662 core, 4 desktop, 3 CLI), no warnings, `cargo fmt --check` clean.
 - Third extractor wave: 8 parallel batches, **58 new ports**, 57 live probes; 27 upstream targets skipped for Cloudflare, retired services, signing or JS rather than faked.
 - Persistence: a 6 MiB download killed at 832 KiB restored as a stopped row at 14%, with retry/remove, from `%APPDATA%\ytdlp-rs\history.db`.
 - History source/redownload: a silent 133-only job was restored after a restart, **copy source link** put the original watch URL on the clipboard, and **redownload** opened the sheet prefilled with `133+ba`; enqueue produced 744,412 bytes with ffprobe reporting `h264` + `aac`. The original database was not migrated or cleared.
 - Audio regression: the 17 saved jobs were all pinned to bare video ids (`313`, `137`, `248`, `299`, `271`, `315`, `401`) with `acodec: none` and no audio stream; a saved file ffprobed as `h264|video` only. Re-running those exact URLs with `+ba` produced `313+140`, `137+140` and `248+140` merges. The bridge now turns a bare `133` into `133+ba` and downloaded 744,412 bytes with `h264` + `aac`.
+- Audio repair: a 433,081-byte `133`-only file and a 195,278-byte `160`-only file became 742,416 and 504,021 bytes; ffprobe reported `h264` + `aac` for both. Only the missing audio was downloaded each time. A second run returned **already has audio** without touching the file, and both rows stayed repaired after a restart.
+- Tooltips: hovering the row copy action showed "Copy the page link this job was downloaded from" in the console style, and every queue control, filter and row action carries one.
 - Modal isolation: the same click removed a row with the sheet closed, left it intact with the sheet open, and the sheet's ENQUEUE still fired.
 - Browser relay: `/health`, `/probe` and `/enqueue` over HTTP; a `chrome-extension://` preflight returned 204, a web origin returned 403, and the enqueued job appeared live in the console at 25%.
 - CLI on live pages: extraction, format listing, selector fallback, and a 788,493-byte download.

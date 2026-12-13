@@ -12,12 +12,13 @@ mod history;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::theme::{Theme, ThemeMode};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::StatefulInteractiveElement as _;
 use gpui_kit::*;
@@ -25,6 +26,7 @@ use gpui_kit::*;
 use ytdlp_core::download::{DownloadOptions, DEFAULT_TEMPLATE};
 use ytdlp_core::model::human_bytes;
 use ytdlp_core::queue::{DownloadQueue, JobSnapshot, JobState};
+use ytdlp_core::repair::RepairStatus;
 use ytdlp_core::{ensure_audio, resolve, row_selector, Format, Info, Selection, DEFAULT_SELECTOR};
 
 const BG: u32 = 0x080B09;
@@ -95,6 +97,8 @@ struct App {
     history: VecDeque<f64>,
     store: Option<history::HistoryDb>,
     last_persist: Instant,
+    repairing: bool,
+    repair_cancel: Arc<AtomicBool>,
     bridge_port: Option<u16>,
     bridge_wake: Arc<AtomicU64>,
     bridge_seen: u64,
@@ -187,6 +191,19 @@ fn state_tone(state: &JobState) -> (u32, &'static str) {
         JobState::Failed(_) => (RED, "ERR"),
         JobState::Canceled => (AMBER, "STOP"),
     }
+}
+
+/// Console-styled tooltip: same dark panel, mono type and line colour as the
+/// rest of the instrument panel instead of the component default.
+fn console_tooltip(text: impl Into<SharedString>) -> Tooltip {
+    let text: SharedString = text.into();
+    Tooltip::new(text)
+        .font_family(MONO)
+        .text_size(px(10.5))
+        .text_color(rgb(INK))
+        .bg(rgb(RAISE))
+        .border_color(rgb(LINE2))
+        .rounded(px(3.))
 }
 
 /// Enter in the URL field fetches, matching the FETCH button.
@@ -329,6 +346,8 @@ impl App {
             history: VecDeque::new(),
             store,
             last_persist: Instant::now(),
+            repairing: false,
+            repair_cancel: Arc::new(AtomicBool::new(false)),
             bridge_port,
             bridge_wake,
             bridge_seen: 0,
@@ -813,6 +832,188 @@ impl App {
         self.open_modal_with(Some(url), Some(selector), window, cx);
     }
 
+    /// Add sound to one finished, video-only download without fetching the
+    /// video again.
+    fn repair_job(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.modal_open || self.repairing {
+            return;
+        }
+        let Some(job) = self.queue.saved_job(id) else {
+            return;
+        };
+        if !job.needs_audio_repair() {
+            return;
+        }
+        let JobState::Done(path) = job.state.clone() else {
+            return;
+        };
+        self.start_repair(vec![(id, job.source_url().to_string(), path)], cx);
+    }
+
+    /// Repair every finished video-only download that has not been repaired.
+    fn repair_all(&mut self, cx: &mut Context<Self>) {
+        if self.modal_open || self.repairing {
+            return;
+        }
+        let mut jobs = Vec::new();
+        for snapshot in self.queue.snapshot() {
+            if !snapshot.silent || snapshot.repaired {
+                continue;
+            }
+            let JobState::Done(path) = snapshot.state.clone() else {
+                continue;
+            };
+            if !path.is_file() {
+                continue;
+            }
+            if let Some(job) = self.queue.saved_job(snapshot.id) {
+                jobs.push((snapshot.id, job.source_url().to_string(), path));
+            }
+        }
+        if jobs.is_empty() {
+            self.push_event(
+                EventKind::Info,
+                "no silent downloads need audio repair".to_string(),
+            );
+            cx.notify();
+            return;
+        }
+        self.start_repair(jobs, cx);
+    }
+
+    fn cancel_repair(&mut self, cx: &mut Context<Self>) {
+        if self.repairing {
+            self.repair_cancel.store(true, Ordering::Relaxed);
+            self.push_event(
+                EventKind::Warn,
+                "audio repair stopping after the current file".to_string(),
+            );
+            cx.notify();
+        }
+    }
+
+    /// Run audio repair for `jobs` sequentially. Each file is extracted fresh
+    /// so CDN URLs are current, then only the audio stream is downloaded and
+    /// muxed into the existing video.
+    fn start_repair(
+        &mut self,
+        jobs: Vec<(u64, String, std::path::PathBuf)>,
+        cx: &mut Context<Self>,
+    ) {
+        if jobs.is_empty() {
+            return;
+        }
+        self.repairing = true;
+        self.repair_cancel = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::clone(&self.repair_cancel);
+        let total = jobs.len();
+        self.push_event(
+            EventKind::Info,
+            format!("audio repair started · {total} file(s)"),
+        );
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let mut repaired = 0usize;
+            let mut skipped = 0usize;
+            let mut failed = 0usize;
+            let mut stopped = false;
+            for (index, (id, url, path)) in jobs.into_iter().enumerate() {
+                if cancel.load(Ordering::Relaxed) {
+                    stopped = true;
+                    break;
+                }
+                let name = path
+                    .file_name()
+                    .and_then(|value| value.to_str())
+                    .unwrap_or("file")
+                    .to_string();
+                if let Some(entity) = this.upgrade() {
+                    let _ = entity.update(cx, |this, cx| {
+                        this.push_event(
+                            EventKind::Info,
+                            format!("audio repair {}/{} · {name}", index + 1, total),
+                        );
+                        cx.notify();
+                    });
+                }
+                let task_cancel = Arc::clone(&cancel);
+                let task_path = path.clone();
+                let result = cx
+                    .background_spawn(async move {
+                        let info = ytdlp_core::extract(&url)?;
+                        let mut options = DownloadOptions::default();
+                        options.cancel = Some(task_cancel);
+                        ytdlp_core::repair::repair_file(
+                            &info,
+                            &task_path,
+                            &options,
+                            &mut |_, _, _| {},
+                        )
+                    })
+                    .await;
+                let (tone, message, repaired_ok) = match result {
+                    Ok(RepairStatus::Repaired) => {
+                        repaired += 1;
+                        (
+                            EventKind::Good,
+                            format!("audio repaired · {name}"),
+                            true,
+                        )
+                    }
+                    Ok(RepairStatus::AlreadyHasAudio) => {
+                        skipped += 1;
+                        (
+                            EventKind::Info,
+                            format!("already has audio · {name}"),
+                            true,
+                        )
+                    }
+                    Err(ytdlp_core::Error::Canceled) => {
+                        stopped = true;
+                        break;
+                    }
+                    Err(error) => {
+                        failed += 1;
+                        (
+                            EventKind::Error,
+                            format!("repair failed · {name} · {}", short_error(&error.to_string())),
+                            false,
+                        )
+                    }
+                };
+                if let Some(entity) = this.upgrade() {
+                    let _ = entity.update(cx, |this, cx| {
+                        if repaired_ok {
+                            this.queue.mark_repaired(id);
+                        }
+                        this.push_event(tone, message);
+                        this.persist();
+                        cx.notify();
+                    });
+                }
+            }
+            if let Some(entity) = this.upgrade() {
+                let _ = entity.update(cx, |this, cx| {
+                    this.repairing = false;
+                    let tone = if stopped || failed > 0 {
+                        EventKind::Warn
+                    } else {
+                        EventKind::Good
+                    };
+                    this.push_event(
+                        tone,
+                        format!(
+                            "audio repair finished · {repaired} repaired · {skipped} had audio · {failed} failed"
+                        ),
+                    );
+                    this.persist();
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     fn set_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
         self.filter = filter;
         cx.notify();
@@ -993,6 +1194,12 @@ impl App {
                             .font_weight(FontWeight::MEDIUM)
                             .cursor_pointer()
                             .hover(|style| style.bg(rgb(0xA5E45E)))
+                            .tooltip(|window, cx| {
+                                console_tooltip(
+                                    "Open the load sheet to fetch formats and add a job",
+                                )
+                                .build(window, cx)
+                            })
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.open_modal(window, cx)),
                             )
@@ -1104,6 +1311,7 @@ impl App {
                             .child(self.square_button(
                                 "limit-less",
                                 "-",
+                                "Lower the parallel download limit",
                                 cx.listener(|this, _, _, cx| this.adjust_parallel(-1, cx)),
                             ))
                             .child(
@@ -1119,6 +1327,7 @@ impl App {
                             .child(self.square_button(
                                 "limit-more",
                                 "+",
+                                "Raise the parallel download limit",
                                 cx.listener(|this, _, _, cx| this.adjust_parallel(1, cx)),
                             ))
                             .child(div().flex_1())
@@ -1278,6 +1487,17 @@ impl App {
             .iter()
             .filter(|job| matches!(job.state, JobState::Failed(_) | JobState::Canceled))
             .count();
+        let repairable = snapshots
+            .iter()
+            .filter(|job| job.silent && !job.repaired && matches!(job.state, JobState::Done(_)))
+            .count();
+        let repair_label = if self.repairing {
+            "STOP REPAIR".to_string()
+        } else if repairable > 0 {
+            format!("REPAIR AUDIO {repairable}")
+        } else {
+            "REPAIR AUDIO".to_string()
+        };
 
         let mut list = div().flex().flex_col().gap(px(10.)).p_4();
         let mut shown = 0usize;
@@ -1360,26 +1580,59 @@ impl App {
                             .flex()
                             .justify_end()
                             .gap_2()
-                            .child(self.filter_chip("filter-all", Filter::All, "ALL", 0, cx))
+                            .child(self.filter_chip(
+                                "filter-all",
+                                Filter::All,
+                                "ALL",
+                                0,
+                                "Show every job in the queue",
+                                cx,
+                            ))
                             .child(self.filter_chip(
                                 "filter-active",
                                 Filter::Active,
                                 "ACTIVE",
                                 active,
+                                "Show running and queued jobs",
                                 cx,
                             ))
-                            .child(self.filter_chip("filter-done", Filter::Done, "DONE", done, cx))
+                            .child(self.filter_chip(
+                                "filter-done",
+                                Filter::Done,
+                                "DONE",
+                                done,
+                                "Show completed jobs",
+                                cx,
+                            ))
                             .child(self.filter_chip(
                                 "filter-err",
                                 Filter::Failed,
                                 "ERR",
                                 errors,
+                                "Show failed and stopped jobs",
                                 cx,
                             ))
                             .child(self.plain_button(
                                 "clear-done",
                                 "CLEAR DONE",
+                                "Remove completed and failed rows from the queue and history",
                                 cx.listener(|this, _, _, cx| this.clear_finished(cx)),
+                            ))
+                            .child(self.plain_button(
+                                "repair-audio",
+                                &repair_label,
+                                if self.repairing {
+                                    "Stop audio repair after the current file"
+                                } else {
+                                    "Download only the missing audio and remux it into silent files"
+                                },
+                                cx.listener(|this, _, _, cx| {
+                                    if this.repairing {
+                                        this.cancel_repair(cx);
+                                    } else {
+                                        this.repair_all(cx);
+                                    }
+                                }),
                             )),
                     ),
             )
@@ -1399,6 +1652,7 @@ impl App {
         filter: Filter,
         label: &str,
         count: usize,
+        tip: &str,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let on = self.filter == filter;
@@ -1407,6 +1661,7 @@ impl App {
         } else {
             label.to_string()
         };
+        let tip = SharedString::from(tip.to_string());
         div()
             .id(id)
             .px(px(8.))
@@ -1418,6 +1673,7 @@ impl App {
             .text_color(rgb(if on { PH } else { MUTED }))
             .cursor_pointer()
             .hover(|style| style.border_color(rgb(LINE2)).text_color(rgb(INK)))
+            .tooltip(move |window, cx| console_tooltip(tip.clone()).build(window, cx))
             .on_click(cx.listener(move |this, _, _, cx| this.set_filter(filter, cx)))
             .child(text)
     }
@@ -1466,6 +1722,11 @@ impl App {
                 None => human_bytes(job.done),
             },
         };
+        let audio_note = if job.silent && !job.repaired {
+            " · NO AUDIO"
+        } else {
+            ""
+        };
 
         let mut meter = div().w(px(190.)).h(px(12.)).flex().gap(px(2.));
         let lit = ((percent / 100.0) * METER_SEGMENTS as f32).round() as usize;
@@ -1480,18 +1741,21 @@ impl App {
         }
 
         let id = job.id;
-        let mut actions = div().w(px(106.)).flex().justify_end().gap(px(5.));
+        let mut actions = div().w(px(133.)).flex().justify_end().gap(px(5.));
+        let can_repair = job.silent && !job.repaired && matches!(job.state, JobState::Done(_));
         match &job.state {
             JobState::Queued | JobState::Running => {
                 actions = actions
                     .child(self.icon_button(
                         ("stop", id),
                         "■",
+                        "Stop this download; retry resumes from the .part file",
                         cx.listener(move |this, _, _, cx| this.stop_job(id, cx)),
                     ))
                     .child(self.icon_button(
                         ("copy", id),
                         "⧉",
+                        "Copy the page link this job was downloaded from",
                         cx.listener(move |this, _, _, cx| this.copy_link(id, cx)),
                     ));
             }
@@ -1500,49 +1764,65 @@ impl App {
                     .child(self.icon_button(
                         ("retry", id),
                         "▶",
+                        "Retry and resume from the saved .part file",
                         cx.listener(move |this, _, _, cx| this.retry_job(id, cx)),
                     ))
                     .child(self.icon_button(
                         ("copy", id),
                         "⧉",
+                        "Copy the page link this job was downloaded from",
                         cx.listener(move |this, _, _, cx| this.copy_link(id, cx)),
                     ))
                     .child(self.icon_button(
                         ("again", id),
                         "↺",
+                        "Redownload this URL with the same or a different format",
                         cx.listener(move |this, _, window, cx| this.redownload_job(id, window, cx)),
                     ))
                     .child(self.icon_button(
                         ("remove", id),
                         "×",
+                        "Remove this row from the queue and history",
                         cx.listener(move |this, _, _, cx| this.remove_job(id, cx)),
                     ));
             }
             JobState::Done(path) => {
                 let path = path.clone();
+                actions = actions.child(self.icon_button(
+                    ("reveal", id),
+                    "↗",
+                    "Show the downloaded file in Explorer",
+                    cx.listener(move |this, _, _, _cx| {
+                        if !this.modal_open {
+                            reveal(&path);
+                        }
+                    }),
+                ));
+                if can_repair {
+                    actions = actions.child(self.icon_button(
+                        ("audio", id),
+                        "♪",
+                        "Repair audio: download only the missing sound and remux it into this file",
+                        cx.listener(move |this, _, _, cx| this.repair_job(id, cx)),
+                    ));
+                }
                 actions = actions
-                    .child(self.icon_button(
-                        ("reveal", id),
-                        "↗",
-                        cx.listener(move |this, _, _, _cx| {
-                            if !this.modal_open {
-                                reveal(&path);
-                            }
-                        }),
-                    ))
                     .child(self.icon_button(
                         ("copy", id),
                         "⧉",
+                        "Copy the page link this job was downloaded from",
                         cx.listener(move |this, _, _, cx| this.copy_link(id, cx)),
                     ))
                     .child(self.icon_button(
                         ("again", id),
                         "↺",
+                        "Redownload this URL with the same or a different format",
                         cx.listener(move |this, _, window, cx| this.redownload_job(id, window, cx)),
                     ))
                     .child(self.icon_button(
                         ("remove", id),
                         "×",
+                        "Remove this row from the queue and history",
                         cx.listener(move |this, _, _, cx| this.remove_job(id, cx)),
                     ));
             }
@@ -1590,7 +1870,7 @@ impl App {
                             .whitespace_nowrap()
                             .overflow_hidden()
                             .text_ellipsis()
-                            .child(format!("{} · {}", job.format_id, detail)),
+                            .child(format!("{} · {}{}", job.format_id, detail, audio_note)),
                     )
                     .when(!job.state.is_active(), |this| {
                         this.child(
@@ -1855,8 +2135,10 @@ impl App {
         &self,
         id: &'static str,
         glyph: &str,
+        tip: &str,
         handler: impl Fn(&ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
     ) -> impl IntoElement {
+        let tip = SharedString::from(tip.to_string());
         div()
             .id(id)
             .size(px(26.))
@@ -1869,6 +2151,7 @@ impl App {
             .text_size(px(14.))
             .cursor_pointer()
             .hover(|style| style.border_color(rgb(PH)).text_color(rgb(PH)))
+            .tooltip(move |window, cx| console_tooltip(tip.clone()).build(window, cx))
             .on_click(handler)
             .child(glyph.to_string())
     }
@@ -1877,8 +2160,10 @@ impl App {
         &self,
         id: &'static str,
         label: &str,
+        tip: &str,
         handler: impl Fn(&ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
     ) -> impl IntoElement {
+        let tip = SharedString::from(tip.to_string());
         div()
             .id(id)
             .px(px(8.))
@@ -1890,6 +2175,7 @@ impl App {
             .text_color(rgb(MUTED))
             .cursor_pointer()
             .hover(|style| style.border_color(rgb(PH)).text_color(rgb(PH)))
+            .tooltip(move |window, cx| console_tooltip(tip.clone()).build(window, cx))
             .on_click(handler)
             .child(label.to_string())
     }
@@ -1898,8 +2184,10 @@ impl App {
         &self,
         id: (&'static str, u64),
         glyph: &str,
+        tip: &str,
         handler: impl Fn(&ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
     ) -> impl IntoElement {
+        let tip = SharedString::from(tip.to_string());
         div()
             .id(id)
             .size(px(22.))
@@ -1913,6 +2201,7 @@ impl App {
             .text_color(rgb(MUTED))
             .cursor_pointer()
             .hover(|style| style.border_color(rgb(PH)).text_color(rgb(PH)))
+            .tooltip(move |window, cx| console_tooltip(tip.clone()).build(window, cx))
             .on_click(handler)
             .child(glyph.to_string())
     }
@@ -2013,6 +2302,7 @@ impl App {
                             .child(self.plain_button(
                                 "sheet-close",
                                 "CLOSE",
+                                "Close the load sheet without adding a job",
                                 cx.listener(|this, _, _, cx| this.close_modal(cx)),
                             )),
                     )
@@ -2041,6 +2331,12 @@ impl App {
                                             .font_weight(FontWeight::MEDIUM)
                                             .cursor_pointer()
                                             .hover(|style| style.bg(rgb(0xA5E45E)))
+                                            .tooltip(|window, cx| {
+                                                console_tooltip(
+                                                    "Fetch formats for the URL in the field",
+                                                )
+                                                .build(window, cx)
+                                            })
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 if !this.busy {
                                                     this.fetch(window, cx);
@@ -2166,6 +2462,12 @@ impl App {
                                     .text_size(px(11.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .cursor_pointer()
+                                    .tooltip(|window, cx| {
+                                        console_tooltip(
+                                            "Add the selected format to the download queue",
+                                        )
+                                        .build(window, cx)
+                                    })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if this.selection.is_some() && !this.busy {
                                             this.enqueue(cx);

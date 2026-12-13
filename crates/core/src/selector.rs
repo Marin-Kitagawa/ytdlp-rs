@@ -77,6 +77,17 @@ pub struct Selection {
 }
 
 impl Selection {
+    /// True when the selection is a video stream without any audio. This is
+    /// the case that can produce a silent file and that audio repair fixes.
+    pub fn is_silent_video(&self) -> bool {
+        self.audio.is_none()
+            && self
+                .video
+                .as_ref()
+                .map(Format::is_video_only)
+                .unwrap_or(false)
+    }
+
     pub fn formats(&self) -> Vec<&Format> {
         let mut out = Vec::new();
         if let Some(v) = &self.video {
